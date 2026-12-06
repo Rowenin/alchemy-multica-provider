@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "alchemy-multica-provider",
+      "dependencies": {
+        "yaml": "^2.9.1",
+      },
       "devDependencies": {
         "@alchemy.run/test": "2.0.0-beta.88",
         "@types/bun": "1.4.3",
