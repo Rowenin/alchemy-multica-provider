@@ -1,14 +1,17 @@
-import { lookupRuntimeModel, type RuntimeModelSelector } from "./runtimeModel.ts";
+import { issueViewLifecycle, issueViewPreferenceLifecycle, type IssueViewProps, type IssueViewPreferenceProps } from "./issueView.ts";
+import { mcpServerLifecycle, type McpServerProps } from "./mcpServer.ts";
+import { lookupRuntimeModel, type RuntimeModelSelector, type RuntimeModelAttributes } from "./runtimeModel.ts";
 import {
-  agentInput,
-  autopilotInput,
   workflowInput,
+  type DefaultIssueWorkflowProps,
   type LabelAssignmentInputs,
   type LabelAssignmentKey,
   type ProjectResourceProps,
   type MembershipKey,
   type SquadMemberProps,
   type AgentProps,
+  type AgentSkillProps,
+  type AgentSkillKey,
   type AutopilotProps,
   type IssueWorkflowProps,
   type ProjectProps,
@@ -19,7 +22,7 @@ import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Effect, Layer, Schema as S, Stream } from "effect";
-import { api, records, squadMemberRecord, type LabelProps } from "./Api.ts";
+import { api, records, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
 import {
   Client,
   MulticaError,
@@ -28,12 +31,17 @@ import {
   type ClientOptions,
 } from "./Client.ts";
 import { lifecycle, mapInputs } from "./lifecycle.ts";
+import { defaultWorkflowLifecycle } from "./defaultWorkflow.ts";
+import { runtimeProfileLifecycle, runtimeSettingsLifecycle, type RuntimeSettingsProps } from "./runtimeSettings.ts";
 import { projectLifecycle } from "./project.ts";
 import { labelAssignmentLifecycle } from "./labelAssignment.ts";
 import { attachmentLifecycle } from "./projectResource.ts";
-import { projectResourceRecord } from "./Api.ts";
+import { autopilotLifecycle, scheduleTriggerLifecycle, webhookTriggerLifecycle, collaboratorLifecycle, type AutopilotCollaboratorKey, type AutopilotCollaboratorProps, type AutopilotScheduleTriggerProps, scheduleCronFields, type ScheduleTriggerInputs, type AutopilotWebhookTriggerProps } from "./autopilot.ts";
+import { autopilotTriggerRecord, projectResourceRecord } from "./Api.ts";
 import { squadLifecycle } from "./squad.ts";
 import { memberLifecycle } from "./squadMember.ts";
+import { agentLifecycle } from "./agent.ts";
+import { agentSkillLifecycle } from "./agentSkill.ts";
 import { skillContent, skillLifecycle, type SkillResourceProps } from "./skill.ts";
 
 export type { InlineSkillProps, SkillResourceProps } from "./skill.ts";
@@ -172,17 +180,19 @@ export const SkillProvider = () =>
     Client.use((client) => Effect.succeed(skillLifecycle(client))),
   );
 
+export type AgentSkill = Resource<
+  "Multica.AgentSkill", AgentSkillProps, AgentSkillKey & { enabled: boolean }, never, Providers, AgentSkillKey
+>;
+export const AgentSkill = Resource<AgentSkill>("Multica.AgentSkill");
+export const AgentSkillProvider = () =>
+  Provider.effect(AgentSkill, Client.use((client) => Effect.succeed(agentSkillLifecycle(client))));
+
 export type Agent = Managed<"Agent", AgentProps, "agent">;
 export const Agent = Resource<Agent>("Multica.Agent");
 export const AgentProvider = () =>
   Provider.effect(
     Agent,
-    Effect.gen(function* () {
-      const agents = api(yield* Client).agents;
-      return lifecycle(mapInputs(agents, agentInput), () =>
-        agents.listPage().pipe(Effect.map((items) => items.filter((agent) => !agent.systemKey))),
-      );
-    }),
+    Client.use((client) => Effect.succeed(agentLifecycle(client))),
   );
 
 export type Squad = Managed<"Squad", SquadProps, "squad">;
@@ -205,11 +215,52 @@ export const Autopilot = Resource<Autopilot>("Multica.Autopilot");
 export const AutopilotProvider = () =>
   Provider.effect(
     Autopilot,
-    Effect.gen(function* () {
-      const autopilots = api(yield* Client).autopilots;
-      return lifecycle(mapInputs(autopilots, autopilotInput), () => autopilots.listPage());
-    }),
+    Client.use((client) => Effect.succeed(autopilotLifecycle(client))),
   );
+
+export type AutopilotScheduleTrigger = Resource<
+  "Multica.AutopilotScheduleTrigger", ScheduleTriggerInputs, typeof autopilotTriggerRecord.Type, never, Providers,
+  { autopilotId: string; id: string }
+>;
+const scheduleTriggerResource = Resource<AutopilotScheduleTrigger>("Multica.AutopilotScheduleTrigger");
+export function AutopilotScheduleTrigger(
+  id: string,
+  { cron, timezone, ...props }: PropsInput<Omit<AutopilotScheduleTriggerProps, "cron">> & Pick<AutopilotScheduleTriggerProps, "cron">,
+) {
+  const schedule = scheduleCronFields(cron);
+  return scheduleTriggerResource(id, { ...props, ...schedule, timezone: timezone ?? schedule.timezone });
+}
+AutopilotScheduleTrigger.lookup = scheduleTriggerResource.lookup;
+AutopilotScheduleTrigger.ref = scheduleTriggerResource.ref;
+AutopilotScheduleTrigger.Type = scheduleTriggerResource.Type;
+export const AutopilotScheduleTriggerProvider = () =>
+  Provider.effect(scheduleTriggerResource, Client.use((client) => Effect.succeed(scheduleTriggerLifecycle(client))));
+
+export type AutopilotWebhookTrigger = Resource<
+  "Multica.AutopilotWebhookTrigger", AutopilotWebhookTriggerProps, typeof autopilotTriggerRecord.Type, never, Providers,
+  { autopilotId: string; id: string }
+>;
+export const AutopilotWebhookTrigger = Resource<AutopilotWebhookTrigger>("Multica.AutopilotWebhookTrigger");
+export const AutopilotWebhookTriggerProvider = () =>
+  Provider.effect(AutopilotWebhookTrigger, Client.use((client) => Effect.succeed(webhookTriggerLifecycle(client))));
+
+export type AutopilotCollaborator = Resource<
+  "Multica.AutopilotCollaborator", AutopilotCollaboratorProps, AutopilotCollaboratorKey, never, Providers, AutopilotCollaboratorKey
+>;
+export const AutopilotCollaborator = Resource<AutopilotCollaborator>("Multica.AutopilotCollaborator");
+export const AutopilotCollaboratorProvider = () =>
+  Provider.effect(AutopilotCollaborator, Client.use((client) => Effect.succeed(collaboratorLifecycle(client))));
+
+export type IssueView = Managed<"IssueView", IssueViewProps, "issueView">;
+export const IssueView = Resource<IssueView>("Multica.IssueView");
+export const IssueViewProvider = () => Provider.effect(IssueView, Client.use((client) =>
+  Effect.succeed(issueViewLifecycle(client))));
+
+export type IssueViewPreference = Resource<"Multica.IssueViewPreference", IssueViewPreferenceProps,
+  typeof records.issueViewPreference.Type, never, Providers>;
+export const IssueViewPreference = Resource<IssueViewPreference>("Multica.IssueViewPreference");
+export const IssueViewPreferenceProvider = () => Provider.effect(IssueViewPreference, Client.use((client) =>
+  Effect.succeed(issueViewPreferenceLifecycle(client))));
 
 export type IssueWorkflow = Managed<"IssueWorkflow", IssueWorkflowProps, "issueWorkflow">;
 export const IssueWorkflow = Resource<IssueWorkflow>("Multica.IssueWorkflow");
@@ -218,30 +269,54 @@ export const IssueWorkflowProvider = () =>
     IssueWorkflow,
     Effect.gen(function* () {
       const issueWorkflows = api(yield* Client).issueWorkflows;
-      return lifecycle(mapInputs(issueWorkflows, workflowInput), () =>
+      const service = lifecycle(mapInputs(issueWorkflows, workflowInput), () =>
         issueWorkflows
           .listPage()
           .pipe(Effect.map((items) => items.filter((workflow) => !workflow.isDefault))),
       );
+      return {
+        ...service,
+        reconcile: (args) => service.reconcile({
+          ...args,
+          news: { ...args.news, steps: args.news.steps ?? (args.olds?.steps ? [] : undefined) },
+        }),
+      };
     }),
   );
 
-export type RuntimeLookup =
-  | { id: string; name?: never; provider?: never }
-  | { name: string; provider?: string; id?: never }
-  | { provider: string; name?: never; id?: never };
+export type DefaultIssueWorkflow = Resource<
+  "Multica.DefaultIssueWorkflow", DefaultIssueWorkflowProps, typeof records.issueWorkflow.Type, never, Providers
+>;
+export const DefaultIssueWorkflow = Resource<DefaultIssueWorkflow>("Multica.DefaultIssueWorkflow");
+export const DefaultIssueWorkflowProvider = () =>
+  Provider.effect(DefaultIssueWorkflow, Client.use((client) => Effect.succeed(defaultWorkflowLifecycle(client))));
 
-const runtimeRecord = S.Struct({
-  id: S.NonEmptyString,
-  name: S.String,
-  provider: S.String,
-  customName: S.optional(S.NullOr(S.String)),
-}).pipe(S.encodeKeys({ customName: "custom_name" }));
+export type McpServer = Managed<"McpServer", McpServerProps, "mcpServer">;
+export const McpServer = Resource<McpServer>("Multica.McpServer");
+export const McpServerProvider = () => Provider.effect(McpServer, Client.use((client) =>
+  Effect.succeed(mcpServerLifecycle(client, client.workspaceId!))));
+
+export type RuntimeProfile = Managed<"RuntimeProfile", RuntimeProfileProps, "runtimeProfile">;
+export const RuntimeProfile = Resource<RuntimeProfile>("Multica.RuntimeProfile");
+export const RuntimeProfileProvider = () => Provider.effect(RuntimeProfile, Client.use((client) =>
+  Effect.succeed(runtimeProfileLifecycle(client, client.workspaceId!))));
+
+export type RuntimeSettings = Resource<
+  "Multica.RuntimeSettings", RuntimeSettingsProps, typeof records.runtime.Type, never, Providers
+>;
+export const RuntimeSettings = Resource<RuntimeSettings>("Multica.RuntimeSettings");
+export const RuntimeSettingsProvider = () => Provider.effect(RuntimeSettings, Client.use((client) =>
+  Effect.succeed(runtimeSettingsLifecycle(client))));
+
+export type RuntimeLookup =
+  | { id: string; name?: never; provider?: never; daemonId?: never; profileId?: never }
+  | { id?: never; name?: string; provider?: string; daemonId?: string; profileId?: string } &
+    ({ name: string } | { provider: string } | { daemonId: string } | { profileId: string });
 
 export type Runtime = Resource<
   "Multica.Runtime",
   never,
-  typeof runtimeRecord.Type,
+  typeof records.runtime.Type,
   never,
   Providers,
   RuntimeLookup
@@ -263,10 +338,12 @@ export const RuntimeProvider = () =>
         );
       return {
         lookup: Effect.fn(function* (selector) {
-          const runtimes = yield* client.callAs(S.Array(runtimeRecord))("ListAgentRuntimes");
+          const runtimes = yield* client.callAs(S.Array(records.runtime))("ListAgentRuntimes");
           const matches = runtimes.filter((runtime) => {
             if (selector.id !== undefined) return runtime.id === selector.id;
             return (
+              (selector.profileId === undefined || runtime.profileId === selector.profileId) &&
+              (selector.daemonId === undefined || runtime.daemonId === selector.daemonId) &&
               (selector.provider === undefined || runtime.provider === selector.provider) &&
               (selector.name === undefined ||
                 (runtime.customName ?? runtime.name) === selector.name)
@@ -285,11 +362,10 @@ export const RuntimeProvider = () =>
     }),
   );
 
-type RuntimeModelAttrs = { runtimeId: string; id: string };
 export type RuntimeModel = Resource<
   "Multica.RuntimeModel",
   never,
-  RuntimeModelAttrs,
+  RuntimeModelAttributes,
   never,
   Providers,
   RuntimeModelSelector
@@ -333,7 +409,14 @@ export const providers = (options?: ClientOptions) =>
     Providers,
     Provider.collection([
       Agent,
+      AgentSkill,
       Autopilot,
+      AutopilotCollaborator,
+      scheduleTriggerResource,
+      AutopilotWebhookTrigger,
+      DefaultIssueWorkflow,
+      IssueView,
+      IssueViewPreference,
       IssueWorkflow,
       Label,
       assignmentResource,
@@ -344,13 +427,23 @@ export const providers = (options?: ClientOptions) =>
       Squad,
       SquadMember,
       runtimeResource,
+      McpServer,
+      RuntimeProfile,
+      RuntimeSettings,
       modelResource,
     ]),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
         AgentProvider(),
+        AgentSkillProvider(),
         AutopilotProvider(),
+        AutopilotCollaboratorProvider(),
+        AutopilotScheduleTriggerProvider(),
+        AutopilotWebhookTriggerProvider(),
+        DefaultIssueWorkflowProvider(),
+        IssueViewProvider(),
+        IssueViewPreferenceProvider(),
         IssueWorkflowProvider(),
         LabelProvider(),
         LabelAssignmentProvider(),
@@ -361,6 +454,9 @@ export const providers = (options?: ClientOptions) =>
         SquadProvider(),
         SquadMemberProvider(),
         RuntimeProvider(),
+        McpServerProvider(),
+        RuntimeProfileProvider(),
+        RuntimeSettingsProvider(),
         RuntimeModelProvider(),
       ),
     ),

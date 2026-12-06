@@ -51,6 +51,35 @@ const labels = yield* api(client).labels.listPage({ resourceType: "issue" });
 const usageCount = labels.find((label) => label.id === labelId)?.usageCount;
 ```
 
+## Issue workflows
+
+Each step can reference an existing `statusKey` or request a shared workspace status by name. Multica reuses an active status with the same name. Category, color, and icon apply when creating the status. Use `statusMapping` when an edit removes a status that existing issues still use.
+
+```ts
+const workflow = yield* Multica.IssueWorkflow("ReleaseReview", {
+  name: "Release review",
+  steps: [{
+    newStatus: { name: "Release QA", category: "started", color: "#3478b9", icon: "half" },
+    handler: reviewer,
+    instructions: "Check the release notes and test results.",
+    nextStatusKey: "done",
+    backStatusKey: "todo",
+  }],
+  statusMapping: { old_review: "todo" },
+});
+return { steps: workflow.steps, owner: workflow.ownerId, projects: workflow.projectIds };
+```
+
+Use one `DefaultIssueWorkflow` declaration per workspace to edit its built-in workflow. Supplying `steps` replaces the column configuration. Omit it to edit only the description. Removing the declaration leaves the workspace Default in place.
+
+```ts
+yield* Multica.DefaultIssueWorkflow("WorkspaceDefault", {
+  description: "Used by projects without a named workflow.",
+});
+```
+
+The operation client also supports edit previews (`UpdateIssueWorkflow` with `dry_run: true`), brief previews, and single-column updates (`SetIssueWorkflowHandoff`). That last operation accepts `copy_for_project_id` to copy a named workflow and switch one project to the copy in a single transaction.
+
 ## Projects
 
 Pass an issue workflow to `Project` with `workflow`, or use `workflowId`. A project with existing issues may need `statusMapping` when it changes workflows. The keys are old status keys and the values are their destination status keys. Set `workflow: null` to select the workspace default.
@@ -118,6 +147,7 @@ const skill = yield* Multica.Skill("Review", {
 Multica.Skill.Inline("# Review\n\nCheck the test results.");
 Multica.Skill.GitHub("https://github.com/owner/repo/tree/main/skills/review");
 Multica.Skill.SkillSh("https://skills.sh/owner/repo/review");
+Multica.Skill.ClawHub("https://clawhub.ai/owner/review");
 ```
 
 Use the object form of `Inline` to generate YAML front matter and include supporting files. The workspace description defaults to the front matter description when you omit the resource's `description`.
@@ -141,7 +171,104 @@ File keys are paths relative to `SKILL.md`. Removing a file from the object remo
 
 `Folder` reads `SKILL.md` at the folder root and includes the other UTF-8 text files under their relative paths. It skips hidden entries and symlinks. Relative folder paths are resolved from the process working directory. Plain strings and the existing `files` prop still work for inline skills.
 
-GitHub and skills.sh use Multica's server-side refresh to download the bundle and record its source. The provider fetches when Alchemy reconciles the resource. An unchanged plan makes no upstream fetch. Multica's refresh requires the upstream skill name to be available in the workspace, and the provider applies the name and optional description from the stack after refresh. On the first deploy, the provider creates the skill before fetching its content so a retry can resume using the same skill ID.
+GitHub, skills.sh, and ClawHub use Multica's server-side refresh to download the bundle and record its source. The provider fetches when Alchemy reconciles the resource. An unchanged plan makes no upstream fetch. Multica's refresh requires the upstream skill name to be available in the workspace, and the provider applies the name and optional description from the stack after refresh. On the first deploy, the provider creates the skill before fetching its content so a retry can resume using the same skill ID.
+
+## Assign workspace skills to agents
+
+Declare one `AgentSkill` per assignment. Multica keeps other skills assigned to the agent. Set `enabled: false` to keep the assignment while disabling it. Omit `enabled` to enable it. Removing the declaration detaches the skill.
+
+```ts
+yield* Multica.AgentSkill("ReviewChecklist", {
+  agent: reviewer,
+  skill: checklist,
+  enabled: true,
+});
+```
+
+An existing agent or skill UUID works in place of its resource reference. `AgentSkill.lookup({ agentId, skillId })` reads an assignment and its enabled flag. Workspace skill lists expose `createdBy` and `labels` when returned by Multica. The standalone client accepts `baseRevision` for guarded skill updates.
+
+```ts
+const [summary] = yield* api(client).skills.listPage();
+const skill = yield* api(client).skills.get(summary.id);
+yield* api(client).skills.update(skill.id, { description: "Review changes", baseRevision: skill.revision });
+```
+
+## Saved issue views
+
+```ts
+const urgent = yield* Multica.IssueView("Urgent", {
+  name: "Urgent release issues", scope: "project", project, visibility: "workspace",
+  query: { priorityFilters: ["urgent"], labelFilters: [releaseLabel], assigneeFilters: [reviewer, squad] }, display: { viewMode: "list" },
+});
+yield* Multica.IssueViewPreference("ProjectViewBar", {
+  scope: "project", project, order: [urgent],
+});
+```
+
+`Multica.IssueViewQuery` types every saved filter. Project and label filters accept resource references or IDs. Assignee and creator filters accept agents, squads, or an explicit actor such as `{ type: "member", id: memberId }`. The same references work in `advancedFilter` conditions. Custom property filters use property and option IDs, and status filters use workflow status keys.
+
+A view defaults to workspace scope and private visibility. Project scope accepts a project reference or UUID. Workspace and project scopes accept the `all`, `members`, and `agents` variants. Personal views use `scope: "my"` with `assigned`, `created`, `involved`, or `any` and are always private. Changing the scope or project replaces the view. Other edits use Multica’s revision check.
+
+The top-level `order` and `hidden` fields accept issue view references and Multica item keys such as `builtin:agents`. Each preference declaration manages the signed-in member’s whole preference document for its scope. The API also accepts `workspace`, `my`, `sidebar`, `sidebar_projects`, and `projects_page`. Destroying the declaration leaves the member’s current preferences in place.
+
+## Share an MCP server with agents
+
+```ts
+const docs = yield* Multica.McpServer("Docs", {
+  name: "docs",
+  config: Multica.McpConfig.make({ type: "http", url: "https://docs.example/mcp" }),
+});
+const reviewer = yield* Multica.Agent("Reviewer", {
+  name: "Reviewer", runtime, mcpServers: [{ server: docs }],
+});
+```
+
+Pass inline servers by name in `Agent.mcpConfig`, wrapping each entry with `Multica.McpConfig.make`. For a runtime-native MCP document, pass the whole document through `Multica.McpConfig.make` instead. Local entries take a `command` with optional arguments and environment variables. Remote entries take a `url` with optional string-valued headers. The workspace API permits a human owner or admin to manage it. Renaming preserves the server ID and its agent bindings. Deleting the server removes all its bindings. Use `McpServer.lookup({ id: serverId })` to reference an existing entry. If Alchemy has no saved ID and the name already exists, it requires explicit adoption.
+
+## Configure an agent
+
+```ts
+const reviewer = yield* Multica.Agent("Reviewer", {
+  name: "Release reviewer", runtime, template: "release-review",
+  archived: false, status: "idle", toolDetailsVisibility: "restricted",
+  skills: [checklist],
+  customEnv: { RELEASE_TOKEN: yield* Config.Redacted("RELEASE_TOKEN") },
+  mcpConfig: {
+    docs: Multica.McpConfig.make({ url: "https://docs.example/mcp" }),
+  },
+  mcpServers: [{ serverId: workspaceServerId, enabled: false }],
+  disabledRuntimeSkills: [{ root: "provider", key: "legacy-review" }],
+  apps: [{ toolkitSlug: "github", accountScope: "personal", level: "read" }],
+});
+```
+
+The stack owns the full lists supplied in `skills`, `apps`, and `customEnv`. Use `AgentSkill` when managing one workspace skill at a time. `mcpServers` and `disabledRuntimeSkills` manage individual entries and preserve other bindings. Runtime skill overrides apply to the assigned local Codex or Claude runner. Use `root: "plugin"` with a `plugin` name for a Claude plugin skill.
+
+Multica also accepts the legacy `composioToolkitAllowlist: ["github"]` in place of `apps`. Set the allowlist to `null` to clear it. Set `archived: true` to archive the agent and `false` to restore it. Multica records `template` on creation. Import `Config` from `effect` for the environment credential.
+
+## Autopilot triggers and collaborators
+
+```ts
+import { Config, Cron } from "effect";
+
+const autopilot = yield* Multica.Autopilot("ReleaseReview", {
+  title: "Review releases", executionMode: "create_issue", assignee: squad, status: "paused",
+});
+yield* Multica.AutopilotScheduleTrigger("Weekdays", {
+  autopilot, cron: Cron.parseUnsafe("0 9 * * 1-5", "America/Chicago"),
+});
+const webhook = yield* Multica.AutopilotWebhookTrigger("Published", {
+  autopilot, provider: "github",
+  signingSecret: yield* Config.Redacted("RELEASE_WEBHOOK_SECRET"),
+  eventFilters: [{ event: "release", actions: ["published"] }],
+});
+yield* Multica.AutopilotCollaborator("Editor", { autopilot, memberId });
+return { endpoint: webhook.webhookUrl };
+```
+
+Schedules accept a five-field Effect Cron at minute precision. A separate `timezone` overrides the zone on the Cron value. The default is UTC. Multica handles daylight-saving transitions. Omit `provider` for a general webhook, or set `provider: "github"` for GitHub deliveries. Explicit `"general"` and the legacy spelling `"generic"` select the same provider. Both support HMAC signing. GitHub webhooks prefer the GitHub delivery ID for deduplication.
+
+Change `status` to `"active"` to allow runs. Multica creates triggers enabled and accepts signing secrets in a second request. Creating the parent paused lets you finish configuring its triggers before activation. Webhook URLs and paths are redacted outputs. Set `eventFilters: []` to accept every event, or `signingSecret: null` to clear the secret. The provider appends an instance marker to each trigger label so a retry can recover a successful create whose response was lost. Each collaborator declaration manages one workspace member's write access.
 
 ## Demo the providers
 
@@ -178,6 +305,31 @@ Choose the agent's `runtime` input according to how you want to select the model
 A catalog lookup requires an online runner with model discovery support. A completed cached catalog can satisfy the lookup. A failed discovery or missing entry stops deployment. Existing declarations using a separate string `model` with a runtime UUID or runtime reference also work.
 
 Select by UUID (`{ id }`), exact display name (`{ name }`), provider (`{ provider }`), or both name and provider. The lookup reads the configured workspace and requires one matching runtime. Offline runtimes are eligible, so connectivity changes do not redirect an agent to another machine. Alchemy manages the agent and leaves the runner under its existing owner throughout deploy and destroy.
+
+## Runtime profiles and settings
+
+The daemon discovers built-in CLIs such as Codex automatically. Use a custom profile when a registered machine needs a different command or fixed launch arguments. Each new profile belongs to one daemon. The daemon registers the runtime instance. Once it is registered, `Runtime.lookup` can select it by profile ID, daemon ID, provider, or a combination. The profile's compatibility type and an existing machine binding are immutable in Multica. Changing either replaces the profile. Multica blocks deletion if active agents still use its runtimes.
+
+```ts
+const profile = yield* Multica.RuntimeProfile("ReviewCLI", {
+  daemonId, displayName: "Review CLI", runtimeType: "codex", commandName: "codex",
+  description: "Code review runner", enabled: true,
+});
+const runtime = Multica.Runtime.lookup({ profileId: profile.id, daemonId });
+```
+
+Use `RuntimeSettings` for an existing runtime. Set `maxConcurrentTasks: null` to clear its cap, or `customName: ""` to clear its display name. Set `applyToMachine: true` to rename runtimes on the same machine. Select by stable ID when renaming. A settings declaration releases management on destroy and leaves the runner registered with its last settings.
+
+```ts
+yield* Multica.RuntimeSettings("ReviewLimits", {
+  runtime, customName: "Review runner", maxConcurrentTasks: 4,
+  visibility: "private", sharedWith: [reviewerUserId],
+});
+const model = Multica.RuntimeModel.lookup({ runtime, id: "gpt-6.2-sol" });
+return { daemon: runtime.daemonId, runtimeStatus: runtime.status, tiers: model.serviceTiers, thinking: model.thinking };
+```
+
+The standalone client exposes the same profile operations under `api(client).runtimeProfiles(workspaceId)`.
 
 ## Use the HTTP client
 

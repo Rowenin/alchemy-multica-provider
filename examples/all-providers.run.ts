@@ -1,6 +1,6 @@
 import * as Alchemy from "alchemy";
 import * as Multica from "alchemy-multica-provider";
-import { Config, Effect, Option } from "effect";
+import { Config, Cron, Effect, Option } from "effect";
 
 export default Alchemy.Stack(
   "MulticaReleaseDemo",
@@ -28,6 +28,8 @@ export default Alchemy.Stack(
     const agent = yield* Multica.Agent("Coordinator", {
       name: "Alchemy release coordinator",
       runtime: Multica.RuntimeModel.lookup({ runtime, id: "gpt-6.2-sol" }),
+      skills: [skill],
+      toolDetailsVisibility: "restricted",
       instructions: "Review release readiness and summarize any blockers for the release owner.",
     });
     const squad = yield* Multica.Squad("ReleaseTeam", {
@@ -40,6 +42,7 @@ export default Alchemy.Stack(
       name: "Alchemy release reviewer",
       runtime: Multica.RuntimeModel.lookup({ runtime, id: "gpt-6.2-sol" }),
     });
+    yield* Multica.AgentSkill("ReviewChecklist", { agent: reviewer, skill });
     const membership = yield* Multica.SquadMember("ReleaseReviewer", {
       squad,
       agent: reviewer,
@@ -61,12 +64,33 @@ export default Alchemy.Stack(
       lead: agent,
       workflow,
     });
+    const urgentView = yield* Multica.IssueView("UrgentReleaseIssues", {
+      name: "Urgent release issues", scope: "project", project, visibility: "workspace",
+      query: { priorityFilters: ["urgent"], labelFilters: [label], assigneeFilters: [agent, squad] }, display: { viewMode: "list" },
+    });
+    yield* Multica.IssueViewPreference("ReleaseViewBar", {
+      scope: "project", project, order: [urgentView],
+    });
     const autopilot = yield* Multica.Autopilot("ReadinessCheck", {
       title: "Alchemy release readiness check",
       executionMode: "create_issue",
       project,
       assignee: squad,
       issueTitleTemplate: "Check release readiness",
+      status: "paused",
+    });
+    yield* Multica.AutopilotScheduleTrigger("WeekdayCheck", {
+      autopilot, cron: Cron.parseUnsafe("0 9 * * 1-5", "America/Chicago"),
+    });
+    const secret = yield* Config.option(Config.Redacted("MULTICA_DEMO_WEBHOOK_SECRET"));
+    if (Option.isSome(secret)) yield* Multica.AutopilotWebhookTrigger("ReleasePublished", {
+      autopilot, provider: "github",
+      signingSecret: secret.value,
+      eventFilters: [{ event: "release", actions: ["published"] }],
+    });
+    const editor = yield* Config.option(Config.String("MULTICA_DEMO_EDITOR_ID"));
+    if (Option.isSome(editor)) yield* Multica.AutopilotCollaborator("ReleaseEditor", {
+      autopilot, memberId: editor.value,
     });
     return {
       skillId: skill.id,
@@ -78,6 +102,7 @@ export default Alchemy.Stack(
       workflowId: workflow.id,
       projectId: project.id,
       autopilotId: autopilot.id,
+      urgentViewId: urgentView.id,
     };
   }),
 );

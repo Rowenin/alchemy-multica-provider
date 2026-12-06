@@ -1,0 +1,113 @@
+import { Effect, Redacted, Schema as S } from "effect";
+import { isResolved } from "alchemy/Diff";
+import type { Input } from "alchemy/Input";
+import { api, records, wireFields } from "./Api.ts";
+import type { makeClient } from "./Client.ts";
+import { lifecycle } from "./lifecycle.ts";
+import { agentInput, id as resourceId, type AgentProps, type RuntimeSkillOverride } from "./relationships.ts";
+
+type Client = ReturnType<typeof makeClient>;
+type Agent = typeof records.agent.Type;
+type Desired = ReturnType<typeof agentInput>;
+
+const mcpBindings = S.Array(S.Struct({ id: S.String, enabled: S.Boolean }));
+function syncServers(client: Client, id: string, servers: NonNullable<Desired["mcpServers"]>, previous: Desired["mcpServers"]) {
+  return Effect.gen(function* () {
+    const params = { id };
+    const rows = yield* client.callAs(mcpBindings)("ListAgentMcpServers", { params });
+    const enabledById = new Map(rows.map((row) => [row.id, row.enabled]));
+    for (const { serverId, enabled = true } of servers) {
+      let current = enabledById.get(serverId);
+      if (current === undefined) {
+        const added = yield* client.callAs(mcpBindings)("AddAgentMcpServer", { params, json: { server_id: serverId } });
+        current = added.find((row) => row.id === serverId)?.enabled;
+      }
+      if (current !== enabled)
+        yield* client.call("SetAgentMcpServerEnabled", { params: { id, serverId }, json: { enabled } });
+    }
+    for (const { serverId } of previous ?? []) {
+      if (enabledById.has(serverId) && !servers.some((row) => row.serverId === serverId))
+        yield* client.call("RemoveAgentMcpServer", { params: { id, serverId } }).pipe(
+          Effect.catchIf((e) => e.status === 404, () => Effect.void),
+        );
+    }
+  });
+}
+
+const skillKey = (s: { root: string; key: string; plugin?: string }) => JSON.stringify([s.root, s.key, s.plugin ?? ""]);
+function syncOverrides(client: Client, agent: Agent, desired: RuntimeSkillOverride[], previous: RuntimeSkillOverride[]) {
+  const current = new Map((agent.disabledRuntimeSkills ?? []).filter((s) => s.runtimeId === agent.runtimeId).map((s) => [skillKey(s), s]));
+  const wanted = new Set(desired.map(skillKey));
+  const set = (s: RuntimeSkillOverride, enabled: boolean) => client.call("SetAgentRuntimeSkillEnabled", {
+    params: { id: agent.id }, json: { ...s, runtime_id: agent.runtimeId, enabled },
+  });
+  return Effect.gen(function* () {
+    for (const skill of previous)
+      if (!wanted.has(skillKey(skill)) && current.has(skillKey(skill))) yield* set(skill, true);
+    for (const skill of desired) {
+      const existing = current.get(skillKey(skill));
+      if (!existing || existing.name !== skill.name) yield* set(skill, false);
+    }
+  });
+}
+
+function mcpDocument(config: NonNullable<AgentProps["mcpConfig"]>) {
+  if (Redacted.isRedacted(config)) return Redacted.value(config);
+  return { mcpServers: Object.fromEntries(
+    Object.entries(config).map(([name, entry]) => [name, Redacted.value(entry)]),
+  ) };
+}
+
+export function agentLifecycle(client: Client) {
+  const agents = api(client).agents;
+  const list = () => agents.listPage({ includeArchived: true }).pipe(Effect.map((rows) => rows.filter((row) => !row.systemKey)));
+  const apply = Effect.fn(function* (currentId: string | undefined, desired: Desired, old?: Desired) {
+    const { skills, apps, mcpConfig, mcpServers, customEnv, template, archived, status, toolDetailsVisibility,
+      disabledRuntimeSkills, ...fields } = desired;
+    const current = currentId ? yield* agents.get(currentId) : undefined;
+    if (current?.archivedAt && (archived === false || (archived === undefined && old?.archived))) yield* client.call("RestoreAgent", { params: { id: current.id } });
+    if (current && current.runtimeId !== fields.runtimeId && current.runtimeId === old?.runtimeId && old.disabledRuntimeSkills?.length)
+      yield* syncOverrides(client, current, [], old.disabledRuntimeSkills);
+    const mutable = {
+      ...fields,
+      mcpConfig: mcpConfig ? mcpDocument(mcpConfig) : (mcpConfig === null || old?.mcpConfig ? null : undefined),
+      composioToolkitAllowlist: fields.composioToolkitAllowlist === undefined && old?.composioToolkitAllowlist && !apps
+        ? null : fields.composioToolkitAllowlist,
+      thinkingLevel: fields.thinkingLevel ?? (old?.thinkingLevel !== undefined ? "" : undefined),
+      serviceTier: fields.serviceTier ?? (old?.serviceTier !== undefined ? "" : undefined),
+    };
+    const env = customEnv ? Object.fromEntries(Object.entries(customEnv).map(([k, v]) => [k, Redacted.value(v)])) :
+      old?.customEnv ? {} : undefined;
+    const skillIds = skills?.map(resourceId) ?? (old?.skills ? [] : undefined);
+    const update = { status, toolDetailsVisibility: toolDetailsVisibility ?? (old?.toolDetailsVisibility ? "everyone" as const : undefined) };
+    let row = current
+      ? yield* agents.update(current.id, { ...mutable, ...update })
+      : yield* agents.create({ ...mutable, customEnv: env, template, skillIds });
+    const params = { id: row.id };
+    if (!current && (status || toolDetailsVisibility)) row = yield* agents.update(row.id, update);
+    if (current && env) yield* client.call("UpdateAgentEnv", { params, json: { custom_env: env } });
+    if (current && skillIds) yield* client.call("SetAgentSkills", { params, json: { skill_ids: skillIds } });
+    if (apps || (old?.apps && fields.composioToolkitAllowlist === undefined))
+      yield* client.call("UpdateAgentApps", { params, json: { apps: (apps ?? []).map(wireFields) } });
+    if (mcpServers || old?.mcpServers) yield* syncServers(client, row.id, mcpServers ?? [], old?.mcpServers);
+    if (disabledRuntimeSkills || old?.disabledRuntimeSkills)
+      yield* syncOverrides(client, row, disabledRuntimeSkills ?? [], old?.runtimeId === row.runtimeId ? old.disabledRuntimeSkills ?? [] : []);
+    if (archived && !row.archivedAt) return yield* client.callAs(records.agent)("ArchiveAgent", { params });
+    return env || skillIds || disabledRuntimeSkills || old?.disabledRuntimeSkills || apps ? yield* agents.get(row.id) : row;
+  });
+  const service = (old?: Desired) => lifecycle({
+    ...agents,
+    create: (news: Desired) => apply(undefined, news, old),
+    update: (id: string, news: Desired) => apply(id, news, old),
+    remove: (id: string) => agents.get(id).pipe(Effect.flatMap((row) => row.archivedAt ? Effect.void : agents.remove(id))),
+  }, list, undefined, () => true);
+  return {
+    ...service(),
+    diff: ({ news, output }: { news: Input<AgentProps>; output?: Agent }) => Effect.sync(() => {
+      if (output && isResolved(news) && news.archived !== undefined && !!output.archivedAt !== news.archived)
+        return { action: "update" as const };
+    }),
+    reconcile: ({ news, olds, ...args }: { news: AgentProps; olds?: AgentProps; instanceId: string; output?: Agent }) =>
+      service(olds && agentInput(olds)).reconcile({ ...args, news: agentInput(news) }),
+  };
+}

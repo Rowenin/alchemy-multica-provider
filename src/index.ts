@@ -4,11 +4,20 @@ export * from "./Providers.ts";
 export { routes } from "./routes.ts";
 export type {
   AgentProps,
+  AgentSkillProps,
+  AgentSkillKey,
   AutopilotProps,
   IssueWorkflowProps,
+  DefaultIssueWorkflowProps,
   LabelAssignmentKey,
   ProjectProps,
   ProjectResourceProps,
   SquadProps,
   SquadMemberProps,
 } from "./relationships.ts";
+export type { RuntimeSettingsProps } from "./runtimeSettings.ts";
+export type { AutopilotScheduleTriggerProps, AutopilotWebhookTriggerProps, AutopilotCollaboratorProps, WebhookCondition } from "./autopilot.ts";
+export type { McpServerProps } from "./mcpServer.ts";
+export * as McpConfig from "./mcpConfig.ts";
+export type { IssueViewProps, IssueViewPreferenceProps } from "./issueView.ts";
+export type { IssueViewQuery } from "./issueViewQuery.ts";

@@ -3,6 +3,15 @@ import { MulticaError, type makeClient, type RequestOptions } from "./Client.ts"
 
 type Http = ReturnType<typeof makeClient>;
 export type Priority = "urgent" | "high" | "medium" | "low" | "none";
+export type RuntimeProfileProps = {
+  displayName: string;
+  daemonId?: string;
+  commandName: string;
+  description?: string;
+  fixedArgs?: string[];
+  enabled?: boolean;
+} & ({ runtimeType: string; protocolFamily?: string } | { protocolFamily: string; runtimeType?: string });
+
 export interface LabelProps {
   name: string;
   color: string;
@@ -44,6 +53,51 @@ export interface IssueInput {
   startDate?: string;
   dueDate?: string;
 }
+type McpOAuth = false | {
+  clientId?: string;
+  clientSecret?: string;
+  scope?: string;
+  callbackPort?: number;
+  redirectUri?: string;
+};
+
+/** One entry in Multica's MCP server map, or the config of a shared McpServer. */
+export type McpServerConfig = {
+  enabled?: boolean;
+  disabled?: boolean;
+  timeout?: number;
+} & (
+  | {
+      type?: "stdio" | "local";
+      command: string | readonly [string, ...string[]];
+      args?: readonly string[];
+      env?: Record<string, string>;
+      environment?: Record<string, string>;
+      url?: never;
+      headers?: never;
+    }
+  | {
+      type?: "http" | "streamable-http" | "http_streamable" | "sse" | "remote";
+      url: string;
+      headers?: Record<string, string>;
+      oauth?: McpOAuth;
+      command?: never;
+      args?: never;
+      env?: never;
+      environment?: never;
+    }
+);
+
+/** mcpServers is the portable container. OpenCode also accepts mcp. */
+export type AgentMcpConfig = {
+  mcpServers?: Record<string, McpServerConfig>;
+  mcp?: Record<string,
+    | { type: "local"; command: readonly [string, ...string[]]; environment?: Record<string, string>; enabled?: boolean; timeout?: number }
+    | { type: "remote"; url: string; headers?: Record<string, string>; oauth?: McpOAuth; enabled?: boolean; timeout?: number }
+    | { type?: never; enabled: boolean; command?: never; url?: never }
+  >;
+};
+
 export interface AgentInput {
   name: string;
   runtimeId: string;
@@ -59,8 +113,16 @@ export interface AgentInput {
   visibility?: "workspace" | "private";
   permissionMode?: "private" | "public_to";
   invocationTargets?: { targetType: "workspace" | "member" | "team"; targetId?: string }[];
+  mcpConfig?: AgentMcpConfig | null;
+  composioToolkitAllowlist?: string[] | null;
   conversationStarters?: { label: string; prompt: string }[];
 }
+export type AgentStatus = "idle" | "working" | "blocked" | "error" | "offline";
+export type AgentUpdate = Partial<AgentInput> & {
+  status?: AgentStatus;
+  toolDetailsVisibility?: "everyone" | "restricted";
+};
+export type AgentCreate = AgentInput & { customEnv?: Record<string, string>; skillIds?: string[]; template?: string };
 export interface SquadInput {
   name: string;
   leaderId: string;
@@ -81,26 +143,41 @@ export interface SkillProps {
 export interface AutopilotInput {
   title: string;
   description?: string;
-  projectId?: string;
+  projectId?: string | null;
   assigneeType?: "agent" | "squad";
   assigneeId: string;
   executionMode: "create_issue" | "run_only";
-  issueTitleTemplate?: string;
+  issueTitleTemplate?: string | null;
   subscribers?: { userType: "member"; userId: string }[];
 }
+export type AutopilotStatus = "active" | "paused" | "archived";
+
+export interface WorkflowStatus {
+  name: string;
+  category?: "unstarted" | "started" | "done" | "closed";
+  color?: string;
+  icon?: "" | "dotted" | "circle" | "half" | "three_quarters" | "check" | "slash" | "cross";
+}
+
+export type WorkflowStepStatus =
+  | { statusKey: string; newStatus?: never }
+  | { newStatus: WorkflowStatus; statusKey?: never };
+
+export interface WorkflowHandoff {
+  handler?: {
+    type: "none" | "agent" | "squad" | "member" | "project_lead";
+    id?: string;
+  };
+  instructions?: string;
+  nextStatusKey?: string;
+  backStatusKey?: string;
+}
+
 export interface IssueWorkflowInput {
   name: string;
   description?: string;
-  steps?: {
-    statusKey: string;
-    handler?: {
-      type: "none" | "agent" | "squad" | "member" | "project_lead" | "creator";
-      id?: string;
-    };
-    instructions?: string;
-    nextStatusKey?: string;
-    backStatusKey?: string;
-  }[];
+  steps?: (WorkflowStepStatus & WorkflowHandoff)[];
+  statusMapping?: Record<string, string>;
 }
 
 const identity = {
@@ -144,17 +221,57 @@ export const projectResourceRecord = recordSchema({
   label: optionalText, position: S.Number, createdBy: optionalText,
 });
 
+const scalar = S.Union([S.String, S.Number, S.Boolean]);
+const webhookEndpoint = S.optional(S.NullOr(S.RedactedFromValue(S.String)));
+export const autopilotTriggerRecord = recordSchema({
+  id: S.NonEmptyString, autopilotId: S.NonEmptyString, kind: S.String, enabled: S.Boolean,
+  label: optionalText, cronExpression: optionalText, timezone: optionalText, provider: optionalText,
+  nextRunAt: optionalText, lastFiredAt: optionalText, hasSigningSecret: S.Boolean,
+  webhookUrl: webhookEndpoint, webhookPath: webhookEndpoint,
+  eventFilters: S.optional(S.Array(S.Struct({
+    event: S.String, actions: S.optional(S.Array(S.String)),
+    conditions: S.optional(S.Array(recordSchema({
+      path: S.String, op: S.String, ignoreCase: S.optional(S.Boolean),
+      value: S.optional(scalar), values: S.optional(S.Array(scalar)),
+    }))),
+  }))),
+});
+
 const labelRecord = recordSchema({
   ...named, color: S.String, resourceType: S.optional(S.String), usageCount: S.optional(S.Number),
 });
 
 export const records = {
+  mcpServer: recordSchema({
+    ...identity, name: S.String, transport: S.String, agentCount: S.optional(S.Number),
+  }),
+  runtime: recordSchema({
+    id: S.NonEmptyString, name: S.String, provider: S.String, workspaceId: S.optional(S.String),
+    customName: optionalText, daemonId: optionalText, profileId: optionalText, ownerId: optionalText,
+    runtimeMode: S.optional(S.String), launchHeader: S.optional(S.String), status: S.optional(S.String),
+    visibility: S.optional(S.String), sharedWith: S.optional(S.Array(S.String)),
+    maxConcurrentTasks: S.optional(S.NullOr(S.Number)), deviceInfo: S.optional(S.String),
+    metadata: S.optional(S.Unknown), lastSeenAt: optionalText, createdAt: optionalText, updatedAt: optionalText,
+  }),
+  runtimeProfile: recordSchema({
+    ...identity, displayName: S.String, daemonId: optionalText, protocolFamily: S.String,
+    runtimeType: S.optional(S.String), commandName: S.String, description: optionalText,
+    fixedArgs: S.Array(S.String), enabled: S.Boolean, visibility: S.String, createdBy: optionalText,
+  }),
   label: labelRecord,
   agent: recordSchema({
     ...named,
     ...archived,
     runtimeId: S.String,
     instructions: optionalText,
+    ownerId: optionalText, status: optionalText, toolDetailsVisibility: optionalText,
+    runtimeBound: S.optional(S.Boolean), thinkingLevel: optionalText, serviceTier: optionalText,
+    maxConcurrentTasks: S.optional(S.Number), hasCustomEnv: S.optional(S.Boolean),
+    customEnvKeyCount: S.optional(S.Number), permissionMode: optionalText, visibility: optionalText,
+    disabledRuntimeSkills: S.optional(S.NullOr(S.Array(recordSchema({
+      runtimeId: S.String, provider: S.String, root: S.String, key: S.String,
+      plugin: S.optional(S.String), name: S.optional(S.String),
+    })))),
     model: optionalText,
     avatarUrl: optionalText,
     systemKey: optionalText,
@@ -211,17 +328,38 @@ export const records = {
   }),
   skill: recordSchema({
     ...named,
+    createdBy: optionalText,
+    labels: S.optional(S.Array(labelRecord)),
     content: S.optional(S.String),
     config: S.optional(S.Unknown),
     revision: S.optional(S.Number),
   }),
   autopilot: recordSchema({
     ...titled,
+    projectId: optionalText, issueTitleTemplate: optionalText, assigneeType: S.optional(S.String),
+    pauseReason: optionalText, lastRunAt: optionalText, nextRunAt: optionalText, lastRunStatus: optionalText,
+    createdByType: S.optional(S.String), createdById: S.optional(S.String), triggerKinds: S.optional(S.Array(S.String)),
+    canWrite: S.optional(S.Boolean), canManageAccess: S.optional(S.Boolean),
+    subscribers: S.optional(S.Array(recordSchema({ userId: S.String, userType: S.String, createdAt: S.optional(S.String) }))),
     executionMode: S.String,
     assigneeId: S.String,
     status: S.String,
   }),
-  issueWorkflow: recordSchema({ ...named, isDefault: S.Boolean }),
+  issueView: recordSchema({
+    ...identity, name: S.String, ownerId: S.String, scopeType: S.String, scopeId: optionalText,
+    scopeVariant: optionalText, visibility: S.String, definitionVersion: S.Number, revision: S.Number,
+    query: S.Record(S.String, S.Unknown), display: S.Record(S.String, S.Unknown),
+  }),
+  issueViewPreference: recordSchema({
+    scopeType: S.String, scopeId: S.String, updatedAt: S.String, prefs: S.Record(S.String, S.Unknown),
+  }),
+  issueWorkflow: recordSchema({
+    ...named, isDefault: S.Boolean, ownerId: optionalText, projectIds: S.optional(S.Array(S.String)),
+    steps: S.optional(S.Array(recordSchema({
+      statusKey: S.String, handler: S.Struct({ type: S.String, id: S.optional(S.String) }),
+      instructions: S.String, nextStatusKey: S.optional(S.String), backStatusKey: S.optional(S.String),
+    }))),
+  }),
 };
 
 function field(value: unknown, key: string): unknown {
@@ -244,7 +382,7 @@ export function wireFields(fields: object): Record<string, unknown> {
       // These arrays contain Multica request objects. config and runtimeConfig
       // contain caller-defined keys, which must reach the server verbatim.
       if (key === "resourceRef" && value) return [wireKey(key), wireFields(value)];
-      if (Array.isArray(value) && ["steps", "subscribers", "invocationTargets", "resources"].includes(key)) {
+      if (Array.isArray(value) && ["steps", "subscribers", "invocationTargets", "resources", "eventFilters", "conditions"].includes(key)) {
         return [wireKey(key), value.map(wireFields)];
       }
       return [wireKey(key), value];
@@ -322,7 +460,11 @@ function collection<Props extends object, Update extends object = Partial<Props>
 }
 
 export const api = (client: Http) => ({
-  agents: collection<AgentInput>()(client, "/api/agents", records.agent, { archive: true }),
+  runtimeProfiles: (workspaceId: string) => collection<RuntimeProfileProps, Partial<Omit<RuntimeProfileProps, "runtimeType" | "protocolFamily">>>()(
+    client, "/api/workspaces/" + encodeURIComponent(workspaceId) + "/runtime-profiles",
+    records.runtimeProfile, { listKey: "runtime_profiles", patch: true },
+  ),
+  agents: collection<AgentCreate, AgentUpdate>()(client, "/api/agents", records.agent, { archive: true }),
   squads: collection<
     SquadInput,
     Partial<SquadInput> & SquadSettings
@@ -334,7 +476,7 @@ export const api = (client: Http) => ({
   projects: collection<ProjectInput & { workflowId?: string | null; resources?: ProjectAttachment[] }, Partial<ProjectInput>>()(client, "/api/projects", records.project, {
     listKey: "projects", pageSize: 100,
   }),
-  skills: collection<SkillProps, Partial<SkillProps> & { base_revision?: number }>()(
+  skills: collection<SkillProps, Partial<SkillProps> & ({ baseRevision?: number; base_revision?: never } | { base_revision?: number; baseRevision?: never })>()(
     client,
     "/api/skills",
     records.skill,
@@ -345,7 +487,7 @@ export const api = (client: Http) => ({
     records.label,
     { listKey: "labels" },
   ),
-  autopilots: collection<AutopilotInput>()(client, "/api/autopilots", records.autopilot, {
+  autopilots: collection<AutopilotInput, Partial<AutopilotInput> & { status?: AutopilotStatus }>()(client, "/api/autopilots", records.autopilot, {
     listKey: "autopilots",
     detailKey: "autopilot",
     patch: true,

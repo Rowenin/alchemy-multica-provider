@@ -7,7 +7,7 @@ import { MulticaError, type makeClient } from "./Client.ts";
 import { instanceMarker, lifecycle } from "./lifecycle.ts";
 
 type RemoteSkill = {
-  type: "github" | "skills_sh";
+  type: "github" | "skills_sh" | "clawhub";
   url: string;
 };
 
@@ -60,6 +60,7 @@ function inline(content: string | InlineSkillProps): string | InlineSkill {
 export const skillContent = {
   Inline: inline,
   GitHub: (url: string): RemoteSkill => ({ type: "github", url: sourceUrl(url, "github.com") }),
+  ClawHub: (url: string): RemoteSkill => ({ type: "clawhub", url: sourceUrl(url, "clawhub.ai") }),
   SkillSh: (url: string): RemoteSkill => ({ type: "skills_sh", url: sourceUrl(url, "skills.sh") }),
   Folder: (directory: string): FolderSkill => {
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -123,27 +124,29 @@ export function skillLifecycle(client: ReturnType<typeof makeClient>) {
         });
       }
 
-      const current = yield* service.read(input);
+      const found = yield* service.read(input);
+      // Recovery can return a list summary, which omits the revision.
+      const current = found && found.revision === undefined ? yield* skills.get(found.id) : found;
       const marked = (value?: string | null) =>
         [value, instanceMarker(instanceId)].filter(Boolean).join("\n");
       const { alchemy_instance_id: owner, origin: _origin, ...otherConfig } =
         configObject(current?.config);
 
-      if (source?.type === "github" || source?.type === "skills_sh") {
+      if (source && "url" in source) {
         const sourceConfig = {
-          ...(config ?? otherConfig),
+          ...(config ?? (olds?.config !== undefined ? {} : otherConfig)),
           // Refresh replaces the description but carries this ownership stamp forward.
           alchemy_instance_id: instanceId,
           origin: { type: source.type, source_url: source.url },
         };
         const target = current
-          ? yield* skills.update(current.id, { config: sourceConfig, base_revision: current.revision })
+          ? yield* skills.update(current.id, { config: sourceConfig, baseRevision: current.revision })
           : yield* skills.create({ name, description: marked(description), config: sourceConfig });
         const imported = yield* refresh("RefreshSkill", { params: { id: target.id } });
         return yield* skills.update(target.id, {
           name,
           description: marked(description ?? imported.description),
-          base_revision: imported.revision,
+          baseRevision: imported.revision,
         });
       }
 
@@ -155,9 +158,9 @@ export function skillLifecycle(client: ReturnType<typeof makeClient>) {
       const desired: SkillProps = {
         name,
         description: marked(description),
-        config: config ?? (wasRemote ? otherConfig : undefined),
-        content: typeof content === "string" ? content : resetBundle ? "" : undefined,
-        files: files ?? (resetBundle ? [] : undefined),
+        config: config ?? (olds?.config !== undefined ? {} : wasRemote ? otherConfig : undefined),
+        content: typeof content === "string" ? content : resetBundle || oldContent !== undefined ? "" : undefined,
+        files: files ?? (resetBundle || olds?.files !== undefined ? [] : undefined),
       };
       if (source?.type === "folder") {
         desired.content = source.content;
@@ -175,7 +178,7 @@ export function skillLifecycle(client: ReturnType<typeof makeClient>) {
         desired.files = paths.map((path) => ({ path, content: supportingFiles[path]! }));
       }
       return current
-        ? yield* skills.update(current.id, { ...desired, base_revision: current.revision })
+        ? yield* skills.update(current.id, { ...desired, baseRevision: current.revision })
         : yield* skills.create(desired);
     }),
   };

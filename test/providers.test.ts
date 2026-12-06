@@ -15,15 +15,25 @@ test("registered providers include every managed resource", async () => {
   expect(Object.keys(registry.providers).sort()).toEqual(
     [
       "Agent",
+      "AgentSkill",
       "Autopilot",
+      "AutopilotCollaborator",
+      "AutopilotScheduleTrigger",
+      "AutopilotWebhookTrigger",
+      "DefaultIssueWorkflow",
       "Issue",
+      "IssueView",
+      "IssueViewPreference",
       "IssueWorkflow",
       "Label",
       "LabelAssignment",
+      "McpServer",
       "Project",
       "ProjectResource",
       "Runtime",
       "RuntimeModel",
+      "RuntimeProfile",
+      "RuntimeSettings",
       "Skill",
       "Squad",
       "SquadMember",
@@ -163,6 +173,14 @@ test("recover a remote skill after a lost refresh response and change its source
     origin: { type: "skills_sh", source_url: "https://skills.sh/owner/repo/review" },
   });
 
+  const clawHub = await Effect.runPromise(service.reconcile({
+    news: { ...news, content: Skill.ClawHub("clawhub.ai/owner/review") }, instanceId, output: updated,
+  }));
+  expect(clawHub.id).toBe(imported.id);
+  expect(refreshes.at(-1)).toMatchObject({
+    origin: { type: "clawhub", source_url: "https://clawhub.ai/owner/review" },
+  });
+
   const inline = await Effect.runPromise(service.reconcile({
     news: { ...news, content: Skill.Inline("# Inline") },
     instanceId,
@@ -243,7 +261,7 @@ test("skill bundles update supporting files and inline front matter round-trips 
 test("runtime lookup resolves visible runners by ID, display name or provider and refuses ambiguity", async () => {
   const runtimes = [
     { id: "first", name: "host", custom_name: "Build host", provider: "codex", status: "offline" },
-    { id: "second", name: "host", provider: "codex", status: "online" },
+    { id: "second", name: "host", provider: "codex", status: "online", profile_id: "p", daemon_id: "d" },
   ];
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -251,6 +269,8 @@ test("runtime lookup resolves visible runners by ID, display name or provider an
       const lookup = registry.get<import("../src/index.ts").Runtime>("Multica.Runtime")!.lookup!;
       expect((yield* lookup({ id: "second" }))?.name).toBe("host");
       expect((yield* lookup({ name: "Build host", provider: "codex" }))?.id).toBe("first");
+      expect(yield* lookup({ profileId: "p", daemonId: "d" })).toMatchObject({ id: "second", status: "online" });
+      expect(yield* lookup({ profileId: "p", daemonId: "other" })).toBeUndefined();
       expect(yield* lookup({ provider: "absent" })).toBeUndefined();
       expect((yield* Effect.flip(lookup({ provider: "codex" }))).message).toContain(
         "Multiple runtimes",

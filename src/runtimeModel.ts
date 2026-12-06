@@ -1,12 +1,23 @@
 import { Effect, Schema as S } from "effect";
 import { MulticaError, type makeClient } from "./Client.ts";
 
+const modelRecord = S.Struct({
+  id: S.NonEmptyString, provider: S.optional(S.String), label: S.optional(S.String), default: S.optional(S.Boolean),
+  thinking: S.optional(S.Struct({
+    supportedLevels: S.Array(S.Struct({ value: S.String, label: S.String, description: S.optional(S.String) })),
+    defaultLevel: S.optional(S.String),
+  }).pipe(S.encodeKeys({ supportedLevels: "supported_levels", defaultLevel: "default_level" }))),
+  serviceTiers: S.optional(S.Array(S.Struct({ id: S.String, name: S.String, description: S.optional(S.String) }))),
+  supportsExplicitStandardServiceTier: S.optional(S.Boolean),
+}).pipe(S.encodeKeys({ serviceTiers: "service_tiers", supportsExplicitStandardServiceTier: "supports_explicit_standard_service_tier" }));
+export type RuntimeModelAttributes = typeof modelRecord.Type & { runtimeId: string };
+
 const catalog = S.Struct({
   id: S.NonEmptyString,
   runtimeId: S.NonEmptyString,
   status: S.Literals(["pending", "running", "completed", "failed", "timeout"]),
   supported: S.Boolean,
-  models: S.optional(S.Array(S.Struct({ id: S.NonEmptyString, provider: S.optional(S.String) }))),
+  models: S.optional(S.Array(modelRecord)),
   unavailableModels: S.optional(S.Array(S.Struct({ id: S.String, reason: S.optional(S.String) }))),
   error: S.optional(S.String),
 }).pipe(S.encodeKeys({ runtimeId: "runtime_id", unavailableModels: "unavailable_models" }));
@@ -54,7 +65,7 @@ export const lookupRuntimeModel = (
       return yield* new MulticaError({
         message: "Ambiguous model " + id + " on " + runtimeId + ". Specify its catalog provider.",
       });
-    if (matches.length === 1) return { runtimeId, id };
+    if (matches.length === 1) return { runtimeId, ...matches[0]! };
     const unavailable = result.unavailableModels?.find((m) => m.id === id);
     return yield* new MulticaError({
       message: unavailable

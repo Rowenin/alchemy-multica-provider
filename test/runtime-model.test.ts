@@ -19,7 +19,7 @@ test("model lookup polls pending discovery and filters by catalog provider", asy
         models: done
           ? [
               { id: "model", provider: "alpha" },
-              { id: "model", provider: "beta" },
+              { id: "model", provider: "beta", service_tiers: [{ id: "fast", name: "Fast" }] },
             ]
           : [],
       });
@@ -28,7 +28,7 @@ test("model lookup polls pending discovery and filters by catalog provider", asy
   const selected = await Effect.runPromise(
     lookupRuntimeModel(client, { runtimeId: "rt", id: "model", provider: "beta" }),
   );
-  expect(selected).toEqual({ runtimeId: "rt", id: "model" });
+  expect(selected).toEqual({ runtimeId: "rt", id: "model", provider: "beta", serviceTiers: [{ id: "fast", name: "Fast" }] });
   expect(calls).toEqual(["POST /api/runtimes/rt/models", "GET /api/runtimes/rt/models/req"]);
 });
 
