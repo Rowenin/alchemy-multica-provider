@@ -29,6 +29,7 @@ test("registered providers include every managed resource", async () => {
       "LabelAssignment",
       "McpServer",
       "Project",
+      "ProjectMember",
       "ProjectResource",
       "Runtime",
       "RuntimeModel",

@@ -22,7 +22,7 @@ import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Effect, Layer, Schema as S, Stream } from "effect";
-import { api, records, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
+import { api, records, projectMemberRecord, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
 import {
   Client,
   MulticaError,
@@ -33,6 +33,7 @@ import {
 import { lifecycle, mapInputs } from "./lifecycle.ts";
 import { defaultWorkflowLifecycle } from "./defaultWorkflow.ts";
 import { runtimeProfileLifecycle, runtimeSettingsLifecycle, type RuntimeSettingsProps } from "./runtimeSettings.ts";
+import { projectMemberLifecycle, type ProjectMemberKey, type ProjectMemberProps } from "./projectMember.ts";
 import { projectLifecycle } from "./project.ts";
 import { labelAssignmentLifecycle } from "./labelAssignment.ts";
 import { attachmentLifecycle } from "./projectResource.ts";
@@ -141,6 +142,13 @@ export const ProjectProvider = () =>
     Project,
     Client.use((client) => Effect.succeed(projectLifecycle(client))),
   );
+
+export type ProjectMember = Resource<
+  "Multica.ProjectMember", ProjectMemberProps, typeof projectMemberRecord.Type, never, Providers, ProjectMemberKey
+>;
+export const ProjectMember = Resource<ProjectMember>("Multica.ProjectMember");
+export const ProjectMemberProvider = () =>
+  Provider.effect(ProjectMember, Client.use((client) => Effect.succeed(projectMemberLifecycle(client))));
 
 export type ProjectResource = Resource<
   "Multica.ProjectResource", ProjectResourceProps, typeof projectResourceRecord.Type,
@@ -422,6 +430,7 @@ export const providers = (options?: ClientOptions) =>
       assignmentResource,
       issueReference,
       Project,
+      ProjectMember,
       ProjectResource,
       Skill,
       Squad,
@@ -449,6 +458,7 @@ export const providers = (options?: ClientOptions) =>
         LabelAssignmentProvider(),
         IssueLookupProvider(),
         ProjectProvider(),
+        ProjectMemberProvider(),
         ProjectResourceProvider(),
         SkillProvider(),
         SquadProvider(),

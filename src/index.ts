@@ -21,3 +21,4 @@ export type { McpServerProps } from "./mcpServer.ts";
 export * as McpConfig from "./mcpConfig.ts";
 export type { IssueViewProps, IssueViewPreferenceProps } from "./issueView.ts";
 export type { IssueViewQuery } from "./issueViewQuery.ts";
+export type { ProjectMemberProps, ProjectMemberKey } from "./projectMember.ts";

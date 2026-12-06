@@ -112,6 +112,15 @@ Repositories also accept `defaultBranchHint`. Directories default to `"in_place"
 
 When converting an existing `ProjectResource`, keep its logical ID and project. Both constructors use the existing attachment provider and state. Use `ProjectResource.lookup({ projectId, id })` to look up either kind. The standalone client's `api(client).projects.create` also accepts `resources` for atomic creation.
 
+Manage one workspace user's project membership with a project reference and their user UUID.
+
+```ts
+yield* Multica.ProjectMember("ReviewerAccess", { project, userId: reviewerUserId });
+const existing = Multica.ProjectMember.lookup({ projectId: project.id, userId: reviewerUserId });
+```
+
+The declaration takes ownership of an existing membership for the same pair. Removing it revokes that membership. Multica requires a change of lead before the current human lead can be removed. Give each membership one owner in the stack when also using `Project.memberIds`.
+
 Use `archived: true` to archive a project and `false` to restore it. Multica pauses affected autopilots on archive. Destroying the project resource calls Multica's project deletion endpoint. Use `subscribed` for the deploying user's subscription. Removing a previously declared private-project member ID removes that person's membership unless they are the current human lead. Live progress, activity, search, membership lists, and the owner join action are available through the operation client.
 
 ## Squad members and handoffs

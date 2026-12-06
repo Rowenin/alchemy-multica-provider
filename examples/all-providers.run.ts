@@ -64,6 +64,10 @@ export default Alchemy.Stack(
       lead: agent,
       workflow,
     });
+    const reviewerUserId = yield* Config.option(Config.String("MULTICA_DEMO_PROJECT_REVIEWER_ID"));
+    if (Option.isSome(reviewerUserId)) yield* Multica.ProjectMember("ReviewerAccess", {
+      project, userId: reviewerUserId.value,
+    });
     const urgentView = yield* Multica.IssueView("UrgentReleaseIssues", {
       name: "Urgent release issues", scope: "project", project, visibility: "workspace",
       query: { priorityFilters: ["urgent"], labelFilters: [label], assigneeFilters: [agent, squad] }, display: { viewMode: "list" },

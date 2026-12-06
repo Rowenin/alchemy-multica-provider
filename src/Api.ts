@@ -207,6 +207,11 @@ const memberFields = {
   memberId: S.String,
   role: S.String,
 };
+export const projectMemberRecord = recordSchema({
+  projectId: S.NonEmptyString, userId: S.NonEmptyString, name: S.String, email: S.String,
+  avatarUrl: optionalText, addedBy: optionalText, createdAt: S.String, workspaceRole: S.optional(S.String),
+});
+
 export const squadMemberRecord = recordSchema({
   ...memberFields, id: S.NonEmptyString, squadId: S.String, createdAt: S.String,
 });
