@@ -1,6 +1,6 @@
 {
   "name": "alchemy-multica-provider",
-  "version": "0.0.0",
+  "version": "0.1.0-beta.0",
   "description": "Multica resources for Alchemy.",
   "keywords": [
     "alchemy",
@@ -8,22 +8,45 @@
     "multica",
     "infrastructure-as-code"
   ],
+  "homepage": "https://github.com/Rowenin/alchemy-multica-provider#readme",
+  "bugs": {
+    "url": "https://github.com/Rowenin/alchemy-multica-provider/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rowenin/alchemy-multica-provider.git"
+  },
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts",
-    "./*": "./src/*.ts",
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./*": {
+      "bun": "./src/*.ts",
+      "types": "./lib/*.d.ts",
+      "default": "./lib/*.js"
+    },
     "./package.json": "./package.json"
   },
+  "publishConfig": {
+    "access": "public",
+    "tag": "beta"
+  },
   "files": [
+    "lib",
     "src"
   ],
   "scripts": {
     "vendor": "./scripts/vendor.sh",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "test:live": "bun --env-file=.env.live test test/live --timeout 180000"
+    "test:live": "bun --env-file=.env.live test test/live --timeout 180000",
+    "build": "rm -rf lib && tsc -p tsconfig.build.json",
+    "prepublishOnly": "bun run typecheck && bun test && bun run build"
   },
   "dependencies": {
     "yaml": "^2.9.1"

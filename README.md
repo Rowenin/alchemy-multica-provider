@@ -2,6 +2,17 @@
 
 Use a Multica personal access token to manage agents, autopilots, issue workflows, labels, projects, skills, and squads from an Alchemy stack. The package also includes a standalone Effect HTTP client for the Multica server API.
 
+> [!NOTE]
+> This package is in beta until it moves onto a distilled Multica SDK. Expect breaking changes to the standalone HTTP client (`makeClient`, `api`, `MulticaError`) when that happens.
+
+## Install
+
+```sh
+npm install alchemy-multica-provider@beta alchemy@2.0.0-beta.88 effect@4.2.0
+```
+
+Under Node, Alchemy also needs `@effect/platform-node` in your project. Bun loads the package's TypeScript source directly; Node loads the compiled `lib/`.
+
 ## Configure a stack
 
 Store a Multica personal access token in an Alchemy profile:
@@ -404,7 +415,7 @@ The provider manages workspace configuration: agents, squads, skills, labels, pr
 
 ## Develop
 
-Run `bun install`, `bun run typecheck`, and `bun test`. The unit tests use fixture credentials. Run `bun run vendor` to populate the ignored upstream checkouts and `go run scripts/generate-routes.go` to refresh the operation catalog after updating Multica.
+Run `bun install`, `bun run typecheck`, and `bun test`. `bun run build` compiles `lib/` for Node; `npm publish` runs the checks and the build first and publishes under the `beta` tag. The unit tests use fixture credentials. Run `bun run vendor` to populate the ignored upstream checkouts and `go run scripts/generate-routes.go` to refresh the operation catalog after updating Multica.
 
 ### Live tests
 
