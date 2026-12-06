@@ -187,16 +187,16 @@ const assignmentResource = declarable<LabelAssignment>()(Resource<LabelAssignmen
  * **Example:** Label an agent and a skill
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const coordinator = yield* Multica.Agent("Coordinator", { name: "Coordinator", runtime });
- * const checklist = yield* Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
- * const agentLabel = yield* Multica.Label("ReleaseAgents", {
+ * const Coordinator = Multica.Agent("Coordinator", { name: "Coordinator", runtime });
+ * const Checklist = Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
+ * const ReleaseAgents = Multica.Label("ReleaseAgents", {
  *   resourceType: "agent", name: "release", color: "#3478b9",
  * });
- * const skillLabel = yield* Multica.Label("ReleaseSkills", {
+ * const ReleaseSkills = Multica.Label("ReleaseSkills", {
  *   resourceType: "skill", name: "release", color: "#3478b9",
  * });
- * yield* Multica.LabelAssignment("CoordinatorLabel", { label: agentLabel, resource: coordinator });
- * yield* Multica.LabelAssignment("ChecklistLabel", { label: skillLabel, resource: checklist });
+ * yield* Multica.LabelAssignment("CoordinatorLabel", { label: ReleaseAgents, resource: Coordinator });
+ * yield* Multica.LabelAssignment("ChecklistLabel", { label: ReleaseSkills, resource: Checklist });
  * ```
  *
  * **Example:** Label an existing agent
@@ -274,8 +274,8 @@ export type Project = Managed<"Project", ProjectProps, "project">;
  * **Example:** An agent leads the project
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const planner = yield* Multica.Agent("Planner", { name: "Planner", runtime });
- * const project = yield* Multica.Project("Roadmap", { title: "Roadmap", lead: planner });
+ * const Planner = Multica.Agent("Planner", { name: "Planner", runtime });
+ * const project = yield* Multica.Project("Roadmap", { title: "Roadmap", lead: Planner });
  * ```
  *
  * ### Issue workflows
@@ -285,13 +285,13 @@ export type Project = Managed<"Project", ProjectProps, "project">;
  *
  * **Example:** Project on a named workflow
  * ```typescript
- * const workflow = yield* Multica.IssueWorkflow("Review", {
+ * const Review = Multica.IssueWorkflow("Review", {
  *   name: "Review",
  *   steps: [{ statusKey: "todo" }, { statusKey: "in_progress" }, { statusKey: "done" }],
  * });
  * const project = yield* Multica.Project("Roadmap", {
  *   title: "Roadmap",
- *   workflow,
+ *   workflow: Review,
  *   statusMapping: { in_review: "in_progress" },
  * });
  * ```
@@ -334,9 +334,9 @@ export type ProjectMember = Resource<
  * ### Adding a member
  * **Example:** Add a workspace member to a project
  * ```typescript
- * const project = yield* Multica.Project("Security", { title: "Security review", visibility: "private" });
+ * const Security = Multica.Project("Security", { title: "Security review", visibility: "private" });
  * const reviewer = Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" });
- * yield* Multica.ProjectMember("Reviewer", { project, member: reviewer });
+ * yield* Multica.ProjectMember("Reviewer", { project: Security, member: reviewer });
  * ```
  *
  * @resource
@@ -367,9 +367,9 @@ export type ProjectResource = Resource<
  * ### Attaching a resource
  * **Example:** Attach a repository
  * ```typescript
- * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * const Roadmap = Multica.Project("Roadmap", { title: "Roadmap" });
  * yield* Multica.ProjectResource("AppRepo", {
- *   project,
+ *   project: Roadmap,
  *   resourceType: "github_repo",
  *   resourceRef: { url: "https://github.com/acme/app", ref: "main" },
  * });
@@ -395,9 +395,9 @@ export type ProjectRepositoryProps = AttachmentOptions & AttachmentRef<"github_r
  * ### Attaching a repository
  * **Example:** Repository on a branch
  * ```typescript
- * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * const Roadmap = Multica.Project("Roadmap", { title: "Roadmap" });
  * yield* Multica.ProjectRepository("AppRepo", {
- *   project,
+ *   project: Roadmap,
  *   url: "https://github.com/acme/app",
  *   ref: "main",
  *   label: "App",
@@ -428,9 +428,9 @@ export type ProjectDirectoryProps = AttachmentOptions &
  * ### Attaching a directory
  * **Example:** Directory run in a worktree
  * ```typescript
- * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * const Roadmap = Multica.Project("Roadmap", { title: "Roadmap" });
  * yield* Multica.ProjectDirectory("Checkout", {
- *   project,
+ *   project: Roadmap,
  *   daemonId: "01a1c758-8118-7059-a0ac-312f78a68983",
  *   localPath: "/Users/dev/src/app",
  *   executionMode: "worktree",
@@ -544,9 +544,9 @@ export type AgentSkill = Resource<
  * **Example:** Attach a skill, turned off
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const agent = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime });
- * const skill = yield* Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
- * yield* Multica.AgentSkill("ReviewerChecklist", { agent, skill, enabled: false });
+ * const Reviewer = Multica.Agent("Reviewer", { name: "Reviewer", runtime });
+ * const Checklist = Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
+ * yield* Multica.AgentSkill("ReviewerChecklist", { agent: Reviewer, skill: Checklist, enabled: false });
  * ```
  *
  * @resource
@@ -608,16 +608,16 @@ export type Agent = Managed<"Agent", AgentProps, "agent">;
  * **Example:** Agent with skills and an MCP server
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const checklist = yield* Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
- * const docs = yield* Multica.McpServer("Docs", {
+ * const Checklist = Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
+ * const Docs = Multica.McpServer("Docs", {
  *   name: "docs",
  *   config: Redacted.make({ type: "http", url: "https://mcp.example.com/docs" }),
  * });
  * const writer = yield* Multica.Agent("Writer", {
  *   name: "Writer",
  *   runtime,
- *   skills: [checklist],
- *   mcpServers: [{ server: docs }],
+ *   skills: [Checklist],
+ *   mcpServers: [{ server: Docs }],
  * });
  * ```
  *
@@ -670,10 +670,10 @@ export type Squad = Managed<"Squad", SquadProps, "squad">;
  * **Example:** Squad led by an agent
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
+ * const Lead = Multica.Agent("Lead", { name: "Lead", runtime });
  * const squad = yield* Multica.Squad("Core", {
  *   name: "Core",
- *   leader: lead,
+ *   leader: Lead,
  *   instructions: "Plan work into small slices and review each one.",
  * });
  * ```
@@ -684,12 +684,12 @@ export type Squad = Managed<"Squad", SquadProps, "squad">;
  * **Example:** Squad with an agent member and a human member
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
- * const builder = yield* Multica.Agent("Builder", { name: "Builder", runtime });
- * const squad = yield* Multica.Squad("Core", { name: "Core", leader: lead });
- * yield* Multica.SquadMember("CoreBuilder", { squad, agent: builder, role: "builds slices" });
+ * const Lead = Multica.Agent("Lead", { name: "Lead", runtime });
+ * const Builder = Multica.Agent("Builder", { name: "Builder", runtime });
+ * const Core = Multica.Squad("Core", { name: "Core", leader: Lead });
+ * yield* Multica.SquadMember("CoreBuilder", { squad: Core, agent: Builder, role: "builds slices" });
  * yield* Multica.SquadMember("CoreReviewer", {
- *   squad,
+ *   squad: Core,
  *   member: Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" }),
  *   role: "approves releases",
  * });
@@ -699,8 +699,8 @@ export type Squad = Managed<"Squad", SquadProps, "squad">;
  * **Example:** Members hand off to each other directly
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
- * const squad = yield* Multica.Squad("Pairs", { name: "Pairs", leader: lead, handoffMode: "direct" });
+ * const Lead = Multica.Agent("Lead", { name: "Lead", runtime });
+ * const squad = yield* Multica.Squad("Pairs", { name: "Pairs", leader: Lead, handoffMode: "direct" });
  * ```
  *
  * @resource
@@ -731,10 +731,10 @@ export type SquadMember = Resource<
  * **Example:** Agent member with a role
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
- * const builder = yield* Multica.Agent("Builder", { name: "Builder", runtime });
- * const squad = yield* Multica.Squad("Core", { name: "Core", leader: lead });
- * yield* Multica.SquadMember("CoreBuilder", { squad, agent: builder, role: "builds slices" });
+ * const Lead = Multica.Agent("Lead", { name: "Lead", runtime });
+ * const Builder = Multica.Agent("Builder", { name: "Builder", runtime });
+ * const Core = Multica.Squad("Core", { name: "Core", leader: Lead });
+ * yield* Multica.SquadMember("CoreBuilder", { squad: Core, agent: Builder, role: "builds slices" });
  * ```
  *
  * @resource
@@ -758,11 +758,11 @@ export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
  * **Example:** Weekly triage assigned to an agent
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const triage = yield* Multica.Agent("Triage", { name: "Triage", runtime });
+ * const Triage = Multica.Agent("Triage", { name: "Triage", runtime });
  * const autopilot = yield* Multica.Autopilot("WeeklyTriage", {
  *   title: "Weekly triage",
  *   description: "Label and prioritize every new issue.",
- *   assignee: triage,
+ *   assignee: Triage,
  *   executionMode: "run_only",
  * });
  * ```
@@ -771,13 +771,13 @@ export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
  * **Example:** One issue per run, assigned to a squad
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
- * const squad = yield* Multica.Squad("Core", { name: "Core", leader: lead });
- * const project = yield* Multica.Project("Maintenance", { title: "Maintenance" });
+ * const Lead = Multica.Agent("Lead", { name: "Lead", runtime });
+ * const Core = Multica.Squad("Core", { name: "Core", leader: Lead });
+ * const Maintenance = Multica.Project("Maintenance", { title: "Maintenance" });
  * const autopilot = yield* Multica.Autopilot("DependencyBumps", {
  *   title: "Dependency bumps",
- *   assignee: squad,
- *   project,
+ *   assignee: Core,
+ *   project: Maintenance,
  *   executionMode: "create_issue",
  *   issueTitleTemplate: "Dependency bumps for {{date}}",
  * });
@@ -787,18 +787,18 @@ export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
  * **Example:** Run every weekday morning and on new pull requests
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const reviewer = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime });
- * const autopilot = yield* Multica.Autopilot("Review", {
+ * const Reviewer = Multica.Agent("Reviewer", { name: "Reviewer", runtime });
+ * const Review = Multica.Autopilot("Review", {
  *   title: "Review",
- *   assignee: reviewer,
+ *   assignee: Reviewer,
  *   executionMode: "run_only",
  * });
  * yield* Multica.AutopilotScheduleTrigger("Weekdays", {
- *   autopilot,
+ *   autopilot: Review,
  *   cron: Cron.parseUnsafe("0 9 * * 1-5", "America/New_York"),
  * });
  * yield* Multica.AutopilotWebhookTrigger("PullRequests", {
- *   autopilot,
+ *   autopilot: Review,
  *   provider: "github",
  *   eventFilters: [{ event: "pull_request", actions: ["opened"] }],
  * });
@@ -808,10 +808,10 @@ export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
  * **Example:** Pause runs without removing the autopilot
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const triage = yield* Multica.Agent("Triage", { name: "Triage", runtime });
+ * const Triage = Multica.Agent("Triage", { name: "Triage", runtime });
  * const autopilot = yield* Multica.Autopilot("WeeklyTriage", {
  *   title: "Weekly triage",
- *   assignee: triage,
+ *   assignee: Triage,
  *   executionMode: "run_only",
  *   status: "paused",
  * });
@@ -847,12 +847,12 @@ const scheduleTriggerResource = declarable<AutopilotScheduleTrigger>()(Resource<
  * **Example:** Weekdays at 09:00 New York time
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const triage = yield* Multica.Agent("Triage", { name: "Triage", runtime });
- * const autopilot = yield* Multica.Autopilot("Triage", {
- *   title: "Triage", assignee: triage, executionMode: "run_only",
+ * const Triage = Multica.Agent("Triage", { name: "Triage", runtime });
+ * const TriageAutopilot = Multica.Autopilot("Triage", {
+ *   title: "Triage", assignee: Triage, executionMode: "run_only",
  * });
  * yield* Multica.AutopilotScheduleTrigger("Weekdays", {
- *   autopilot,
+ *   autopilot: TriageAutopilot,
  *   label: "weekday mornings",
  *   cron: Cron.parseUnsafe("0 9 * * 1-5", "America/New_York"),
  * });
@@ -893,12 +893,12 @@ export type AutopilotWebhookTrigger = Resource<
  * **Example:** GitHub pull requests into `main`, verified with a secret
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const reviewer = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime });
- * const autopilot = yield* Multica.Autopilot("Review", {
- *   title: "Review", assignee: reviewer, executionMode: "run_only",
+ * const Reviewer = Multica.Agent("Reviewer", { name: "Reviewer", runtime });
+ * const Review = Multica.Autopilot("Review", {
+ *   title: "Review", assignee: Reviewer, executionMode: "run_only",
  * });
  * const trigger = yield* Multica.AutopilotWebhookTrigger("PullRequests", {
- *   autopilot,
+ *   autopilot: Review,
  *   provider: "github",
  *   signingSecret: Redacted.make("webhook-secret"),
  *   eventFilters: [{
@@ -929,12 +929,12 @@ export type AutopilotCollaborator = Resource<
  * **Example:** Let a member edit an autopilot
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const triage = yield* Multica.Agent("Triage", { name: "Triage", runtime });
- * const autopilot = yield* Multica.Autopilot("Triage", {
- *   title: "Triage", assignee: triage, executionMode: "run_only",
+ * const Triage = Multica.Agent("Triage", { name: "Triage", runtime });
+ * const TriageAutopilot = Multica.Autopilot("Triage", {
+ *   title: "Triage", assignee: Triage, executionMode: "run_only",
  * });
  * yield* Multica.AutopilotCollaborator("Owner", {
- *   autopilot,
+ *   autopilot: TriageAutopilot,
  *   member: Multica.WorkspaceMember.lookup({ email: "owner@example.com" }),
  * });
  * ```
@@ -962,22 +962,22 @@ export type IssueView = Managed<"IssueView", IssueViewProps, "issueView">;
  * ### Creating a view
  * **Example:** Workspace board of open bugs
  * ```typescript
- * const bug = yield* Multica.Label("Bug", { name: "bug", color: "#d73a4a" });
+ * const Bug = Multica.Label("Bug", { name: "bug", color: "#d73a4a" });
  * const bugs = yield* Multica.IssueView("OpenBugs", {
  *   name: "Open bugs",
  *   visibility: "workspace",
- *   query: { labelFilters: [bug], statusFilters: ["todo", "in_progress", "in_review"] },
+ *   query: { labelFilters: [Bug], statusFilters: ["todo", "in_progress", "in_review"] },
  *   display: { viewMode: "board" },
  * });
  * ```
  *
  * **Example:** View in a project
  * ```typescript
- * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * const Roadmap = Multica.Project("Roadmap", { title: "Roadmap" });
  * const view = yield* Multica.IssueView("RoadmapTable", {
  *   name: "Everything",
  *   scope: "project",
- *   project,
+ *   project: Roadmap,
  *   display: { viewMode: "table" },
  * });
  * ```
@@ -1003,9 +1003,9 @@ export type IssueViewPreference = Resource<"Multica.IssueViewPreference", IssueV
  * ### Ordering tabs
  * **Example:** Put a saved view first in the workspace bar
  * ```typescript
- * const triage = yield* Multica.IssueView("Triage", { name: "Triage", visibility: "workspace" });
+ * const Triage = Multica.IssueView("Triage", { name: "Triage", visibility: "workspace" });
  * yield* Multica.IssueViewPreference("WorkspaceTabs", {
- *   order: [triage],
+ *   order: [Triage],
  * });
  * ```
  *
@@ -1055,14 +1055,14 @@ export type IssueWorkflow = Managed<"IssueWorkflow", IssueWorkflowProps, "issueW
  * **Example:** An agent reviews each issue and sends it on or back
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const reviewer = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime });
+ * const Reviewer = Multica.Agent("Reviewer", { name: "Reviewer", runtime });
  * const workflow = yield* Multica.IssueWorkflow("Review", {
  *   name: "Review",
  *   steps: [
  *     { statusKey: "todo" },
  *     {
  *       statusKey: "in_review",
- *       handler: reviewer,
+ *       handler: Reviewer,
  *       instructions: "Check the release notes and test results.",
  *       nextStatusKey: "done",
  *       backStatusKey: "todo",
@@ -1405,11 +1405,13 @@ export const RuntimeModelProvider = () =>
  *
  * **Example:** Stack with the Multica providers
  * ```typescript
+ * export const Roadmap = Multica.Project("Roadmap", { title: "Roadmap" });
+ *
  * export default Alchemy.Stack(
  *   "Engineering",
  *   { providers: Multica.providers(), state: Alchemy.localState() },
  *   Effect.gen(function* () {
- *     const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ *     const project = yield* Roadmap;
  *     return { projectId: project.id };
  *   }),
  * );

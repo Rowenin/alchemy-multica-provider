@@ -30,17 +30,19 @@ import * as Alchemy from "alchemy";
 import { Effect } from "effect";
 import * as Multica from "alchemy-multica-provider";
 
+export const Roadmap = Multica.Project("Roadmap", { title: "Roadmap" });
+
 export default Alchemy.Stack(
   "Engineering",
   { providers: Multica.providers(), state: Alchemy.localState() },
   Effect.gen(function* () {
-    const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+    const project = yield* Roadmap;
     return { projectId: project.id };
   }),
 );
 ```
 
-Pass a yielded resource directly into another resource’s relationship input. For example, use `leader: agent` on a squad, `lead: agent` on a project, or `assignee: squad` on an autopilot. A relationship input also accepts the resource's declaration without `yield*`, at any depth, so stacks can declare resources as top-level constants:
+Pass another resource into a relationship input, such as `leader` on a squad, `lead` on a project, or `assignee` on an autopilot. The input takes the resource's declaration without `yield*`, at any depth (for example `skills: [Checklist]`), so a stack can declare its resources as top-level constants:
 
 ```ts
 export const Roadmap = Multica.Project("Roadmap", { title: "Roadmap" });
@@ -52,7 +54,7 @@ export const Source = Multica.ProjectRepository("Source", {
 });
 ```
 
-Alchemy yields `Roadmap` when it yields `Source`, so the plan creates the project first and destroys it last. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
+Alchemy yields `Roadmap` when it yields `Source`, so the plan creates the project first and destroys it last. The stack yields only the resources whose outputs it reads and the ones nothing else references; the examples below follow that convention. A yielded resource works in the same inputs. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
 
 Top-level managed resources support lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Multica has no tags, so resources with descriptions carry an `[alchemy:instance=…]` marker at the end of their description (triggers use the label, issue views the display document, remote skills `config.alchemy_instance_id`). A retried deployment uses it to recover a create whose HTTP response was lost, and `alchemy unsafe nuke` uses it to find only Alchemy-owned objects. MCP servers carry no marker, so nuke never lists them.
 
@@ -63,11 +65,11 @@ Destroying an agent, squad, or autopilot archives it, because Multica's delete e
 Each assignment manages one label on one target. The label's `resourceType` must match the target. Pass an agent or skill reference as `resource`. Use `.lookup({ id })` when you have an existing target or label UUID.
 
 ```ts
-const label = yield* Multica.Label("ReleaseAgents", {
+const ReleaseAgents = Multica.Label("ReleaseAgents", {
   resourceType: "agent", name: "release", color: "#3478b9",
 });
-yield* Multica.LabelAssignment("CoordinatorLabel", { label, resource: coordinator });
-yield* Multica.LabelAssignment("ChecklistLabel", { label: skillLabel, resource: checklist });
+yield* Multica.LabelAssignment("CoordinatorLabel", { label: ReleaseAgents, resource: Coordinator });
+yield* Multica.LabelAssignment("ChecklistLabel", { label: ReleaseSkills, resource: Checklist });
 ```
 
 Declaring an existing assignment adopts it. Removing the declaration detaches that label from that target. The label and other assignments keep their own lifecycles.
@@ -90,7 +92,7 @@ const workflow = yield* Multica.IssueWorkflow("ReleaseReview", {
   name: "Release review",
   steps: [{
     newStatus: { name: "Release QA", category: "started", color: "#3478b9", icon: "half" },
-    handler: reviewer,
+    handler: Reviewer,
     instructions: "Check the release notes and test results.",
     nextStatusKey: "done",
     backStatusKey: "todo",
@@ -131,15 +133,15 @@ The rule is enabled by default. A workspace owner or admin can change the worksp
 Pass an issue workflow to `Project` with `workflow`, or use `workflowId`. A project with existing issues may need `statusMapping` when it changes workflows. The keys are old status keys and the values are their destination status keys. Set `workflow: null` to select the workspace default.
 
 ```ts
-const project = yield* Multica.Project("Roadmap", {
+const Roadmap = Multica.Project("Roadmap", {
   title: "Roadmap",
-  workflow,
+  workflow: ReleaseReview,
   visibility: "private",
   members: [ownerId, reviewerId],
 });
 
 yield* Multica.ProjectRepository("Source", {
-  project,
+  project: Roadmap,
   url: repositoryUrl,
   ref: "main",
   label: "Source code",
@@ -147,7 +149,7 @@ yield* Multica.ProjectRepository("Source", {
 });
 
 yield* Multica.ProjectDirectory("Checkout", {
-  project,
+  project: Roadmap,
   daemonId,
   localPath: "/srv/checkouts/roadmap",
   executionMode: "worktree",
@@ -163,8 +165,9 @@ Look up an existing workspace member by email, membership ID, or display name. E
 ```ts
 const reviewer = Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" });
 // Alternatives: Multica.WorkspaceMember.lookup({ id: membershipId }) or Multica.WorkspaceMember.lookup({ name: "Sam Lee" })
-yield* Multica.ProjectMember("ReviewerAccess", { project, member: reviewer });
-yield* Multica.SquadMember("ReviewTeam", { squad, member: reviewer });
+yield* Multica.ProjectMember("ReviewerAccess", { project: Roadmap, member: reviewer });
+yield* Multica.SquadMember("ReviewTeam", { squad: ReleaseTeam, member: reviewer });
+const project = yield* Roadmap;
 const existing = Multica.ProjectMember.lookup({ projectId: project.id, userId: reviewer.userId });
 ```
 
@@ -177,15 +180,15 @@ Use `archived: true` to archive a project and `false` to restore it. Multica pau
 Declare the leader on the squad. Multica adds that agent to the roster. Declare a separate membership for each additional agent or human whose membership the stack should manage.
 
 ```ts
-const squad = yield* Multica.Squad("ReleaseTeam", {
+const ReleaseTeam = Multica.Squad("ReleaseTeam", {
   name: "Release team",
-  leader: coordinator,
+  leader: Coordinator,
   instructions: "Review test results and the rollback plan before sign-off.",
   handoffMode: "direct",
 });
 
-yield* Multica.SquadMember("Reviewer", { squad, agent: reviewer, role: "Review test results" });
-yield* Multica.SquadMember("ReleaseOwner", { squad, member: workspaceMemberUuid });
+yield* Multica.SquadMember("Reviewer", { squad: ReleaseTeam, agent: Reviewer, role: "Review test results" });
+yield* Multica.SquadMember("ReleaseOwner", { squad: ReleaseTeam, member: workspaceMemberUuid });
 ```
 
 Use an agent resource or agent UUID for `agent`, and a project member reference or human user UUID for `member`. A membership declaration adopts an existing matching membership and manages its role. Removing the declaration removes that membership. Multica retains the current leader. Use one declaration per squad and member pair.
@@ -197,7 +200,7 @@ The default handoff mode is `"leader"`, which routes member replies through the 
 Pass content to `Multica.Skill` using any of these forms.
 
 ```ts
-const skill = yield* Multica.Skill("Review", {
+const Checklist = Multica.Skill("Review", {
   name: "review",
   content: Multica.Skill.Folder("./skills/review"),
 });
@@ -237,8 +240,8 @@ Declare one `AgentSkill` per assignment. Multica keeps other skills assigned to 
 
 ```ts
 yield* Multica.AgentSkill("ReviewChecklist", {
-  agent: reviewer,
-  skill: checklist,
+  agent: Reviewer,
+  skill: Checklist,
   enabled: true,
 });
 ```
@@ -254,12 +257,12 @@ yield* api(client).skills.update(skill.id, { description: "Review changes", base
 ## Saved issue views
 
 ```ts
-const urgent = yield* Multica.IssueView("Urgent", {
-  name: "Urgent release issues", scope: "project", project, visibility: "workspace",
-  query: { priorityFilters: ["urgent"], labelFilters: [releaseLabel], assigneeFilters: [reviewer, squad] }, display: { viewMode: "list" },
+const Urgent = Multica.IssueView("Urgent", {
+  name: "Urgent release issues", scope: "project", project: Roadmap, visibility: "workspace",
+  query: { priorityFilters: ["urgent"], labelFilters: [ReleaseIssues], assigneeFilters: [Reviewer, ReleaseTeam] }, display: { viewMode: "list" },
 });
 yield* Multica.IssueViewPreference("ProjectViewBar", {
-  scope: "project", project, order: [urgent],
+  scope: "project", project: Roadmap, order: [Urgent],
 });
 ```
 
@@ -272,12 +275,12 @@ The top-level `order` and `hidden` fields accept issue view references and Multi
 ## Share an MCP server with agents
 
 ```ts
-const docs = yield* Multica.McpServer("Docs", {
+const Docs = Multica.McpServer("Docs", {
   name: "docs",
   config: Multica.McpConfig.make({ type: "http", url: "https://docs.example/mcp" }),
 });
-const reviewer = yield* Multica.Agent("Reviewer", {
-  name: "Reviewer", runtime, mcpServers: [{ server: docs }],
+yield* Multica.Agent("Reviewer", {
+  name: "Reviewer", runtime, mcpServers: [{ server: Docs }],
 });
 ```
 
@@ -286,10 +289,10 @@ Pass inline servers by name in `Agent.mcpConfig`, wrapping each entry with `Mult
 ## Configure an agent
 
 ```ts
-const reviewer = yield* Multica.Agent("Reviewer", {
+const Reviewer = Multica.Agent("Reviewer", {
   name: "Release reviewer", runtime, template: "release-review",
   archived: false, status: "idle", toolDetailsVisibility: "restricted",
-  skills: [checklist],
+  skills: [Checklist],
   customEnv: { RELEASE_TOKEN: yield* Config.Redacted("RELEASE_TOKEN") },
   mcpConfig: {
     docs: Multica.McpConfig.make({ url: "https://docs.example/mcp" }),
@@ -309,18 +312,18 @@ Multica also accepts the legacy `composioToolkitAllowlist: ["github"]` in place 
 ```ts
 import { Config, Cron } from "effect";
 
-const autopilot = yield* Multica.Autopilot("ReleaseReview", {
-  title: "Review releases", executionMode: "create_issue", assignee: squad, status: "paused",
+const Releases = Multica.Autopilot("ReleaseReview", {
+  title: "Review releases", executionMode: "create_issue", assignee: ReleaseTeam, status: "paused",
 });
 yield* Multica.AutopilotScheduleTrigger("Weekdays", {
-  autopilot, cron: Cron.parseUnsafe("0 9 * * 1-5", "America/Chicago"),
+  autopilot: Releases, cron: Cron.parseUnsafe("0 9 * * 1-5", "America/Chicago"),
 });
 const webhook = yield* Multica.AutopilotWebhookTrigger("Published", {
-  autopilot, provider: "github",
+  autopilot: Releases, provider: "github",
   signingSecret: yield* Config.Redacted("RELEASE_WEBHOOK_SECRET"),
   eventFilters: [{ event: "release", actions: ["published"] }],
 });
-yield* Multica.AutopilotCollaborator("Editor", { autopilot, member: reviewer });
+yield* Multica.AutopilotCollaborator("Editor", { autopilot: Releases, member: reviewer });
 return { endpoint: webhook.webhookUrl };
 ```
 
@@ -346,7 +349,7 @@ Multica calls a registered runner a runtime. Reference it directly in an agent d
 
 ```ts
 const runtime = Multica.Runtime.lookup({ name: "Build host", provider: "codex" });
-const agent = yield* Multica.Agent("Reviewer", {
+yield* Multica.Agent("Reviewer", {
   name: "Reviewer",
   runtime: Multica.RuntimeModel.lookup({ runtime, id: "gpt-6.2-sol" }),
 });
