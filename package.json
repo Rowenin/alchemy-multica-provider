@@ -1,0 +1,31 @@
+{
+  "name": "alchemy-multica-provider",
+  "version": "0.0.0",
+  "description": "Multica resources for Alchemy.",
+  "keywords": ["alchemy", "effect", "multica", "infrastructure-as-code"],
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts",
+    "./package.json": "./package.json"
+  },
+  "files": ["src"],
+  "scripts": {
+    "vendor": "./scripts/vendor.sh",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "peerDependencies": {
+    "alchemy": "2.0.0-beta.88",
+    "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@alchemy.run/test": "2.0.0-beta.88",
+    "@types/bun": "1.4.3",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "4.2.0",
+    "typescript": "6.0.3"
+  }
+}

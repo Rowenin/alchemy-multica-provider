@@ -1,0 +1,8 @@
+# vendored upstream sources; populate with `bun run vendor`
+/repo/
+
+node_modules/
+lib/
+.alchemy/
+.env
+*.tsbuildinfo
