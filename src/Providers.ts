@@ -18,10 +18,10 @@ import {
   type ProjectProps,
   type SquadProps,
 } from "./relationships.ts";
-import type { PropsInput } from "alchemy/Input";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
+import { declarable, type Declared, type DeclaredProps } from "./declared.ts";
 import { Effect, Layer, Schema as S, Stream } from "effect";
 import { api, records, projectMemberRecord, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
 import {
@@ -97,7 +97,7 @@ export type Label = Managed<"Label", LabelProps, "label">;
  * @resource
  * @product Multica
  */
-export const Label = Resource<Label>("Multica.Label");
+export const Label = declarable<Label>()(Resource<Label>("Multica.Label"));
 export const LabelProvider = () =>
   Provider.effect(
     Label,
@@ -171,7 +171,7 @@ export type LabelAssignmentProps = {
 export type LabelAssignment = Resource<
   "Multica.LabelAssignment", LabelAssignmentInputs, LabelAssignmentKey, never, Providers, LabelAssignmentKey
 >;
-const assignmentResource = Resource<LabelAssignment>("Multica.LabelAssignment");
+const assignmentResource = declarable<LabelAssignment>()(Resource<LabelAssignment>("Multica.LabelAssignment"));
 
 // Capture the target kind while Alchemy still exposes the reference's static Type.
 // Keep the stored inputs compatible with already-deployed assignments.
@@ -209,7 +209,14 @@ const assignmentResource = Resource<LabelAssignment>("Multica.LabelAssignment");
  * @resource
  * @product Multica
  */
-export function LabelAssignment(id: string, { label, resource }: LabelAssignmentProps) {
+export function LabelAssignment(
+  id: string,
+  { label, resource }: Pick<DeclaredProps<LabelAssignmentProps>, "label"> & { resource: Declared<Agent | Skill> },
+): Effect.Effect<LabelAssignment, never, Providers> {
+  if (Effect.isEffect(resource)) {
+    const target = resource as Effect.Effect<Agent | Skill, never, Providers>;
+    return Effect.flatMap(target, (yielded) => LabelAssignment(id, { label, resource: yielded }));
+  }
   switch (resource.Type) {
     case "Multica.Agent": return assignmentResource(id, { label, agent: resource });
     case "Multica.Skill": return assignmentResource(id, { label, skill: resource });
@@ -298,7 +305,7 @@ export type Project = Managed<"Project", ProjectProps, "project">;
  * @resource
  * @product Multica
  */
-export const Project = Resource<Project>("Multica.Project");
+export const Project = declarable<Project>()(Resource<Project>("Multica.Project"));
 export const ProjectProvider = () =>
   Provider.effect(
     Project,
@@ -335,7 +342,7 @@ export type ProjectMember = Resource<
  * @resource
  * @product Multica
  */
-export const ProjectMember = Resource<ProjectMember>("Multica.ProjectMember");
+export const ProjectMember = declarable<ProjectMember>()(Resource<ProjectMember>("Multica.ProjectMember"));
 export const ProjectMemberProvider = () =>
   Provider.effect(ProjectMember, Client.use((client) => Effect.succeed(projectMemberLifecycle(client))));
 
@@ -371,7 +378,7 @@ export type ProjectResource = Resource<
  * @resource
  * @product Multica
  */
-export const ProjectResource = Resource<ProjectResource>("Multica.ProjectResource");
+export const ProjectResource = declarable<ProjectResource>()(Resource<ProjectResource>("Multica.ProjectResource"));
 type AttachmentOptions = Pick<ProjectResourceProps, "project" | "label" | "position">;
 type AttachmentRef<Kind extends ProjectResourceProps["resourceType"]> =
   Extract<ProjectResourceProps, { resourceType: Kind }>["resourceRef"];
@@ -402,7 +409,7 @@ export type ProjectRepositoryProps = AttachmentOptions & AttachmentRef<"github_r
  */
 export function ProjectRepository(
   id: string,
-  { project, label, position, ...resourceRef }: PropsInput<ProjectRepositoryProps>,
+  { project, label, position, ...resourceRef }: DeclaredProps<ProjectRepositoryProps>,
 ) {
   return ProjectResource(id, { project, label, position, resourceType: "github_repo", resourceRef });
 }
@@ -436,7 +443,7 @@ export type ProjectDirectoryProps = AttachmentOptions &
  */
 export function ProjectDirectory(
   id: string,
-  { project, label, position, refLabel, ...directory }: PropsInput<ProjectDirectoryProps>,
+  { project, label, position, refLabel, ...directory }: DeclaredProps<ProjectDirectoryProps>,
 ) {
   const resourceRef = refLabel === undefined ? directory : { ...directory, label: refLabel };
   return ProjectResource(id, { project, label, position, resourceType: "local_directory", resourceRef });
@@ -516,7 +523,7 @@ export type Skill = Managed<"Skill", SkillResourceProps, "skill">;
  * @resource
  * @product Multica
  */
-export const Skill = Resource<Skill>("Multica.Skill")(skillContent);
+export const Skill = declarable<Skill>()(Resource<Skill>("Multica.Skill")(skillContent));
 export const SkillProvider = () =>
   Provider.effect(
     Skill,
@@ -545,7 +552,7 @@ export type AgentSkill = Resource<
  * @resource
  * @product Multica
  */
-export const AgentSkill = Resource<AgentSkill>("Multica.AgentSkill");
+export const AgentSkill = declarable<AgentSkill>()(Resource<AgentSkill>("Multica.AgentSkill"));
 export const AgentSkillProvider = () =>
   Provider.effect(AgentSkill, Client.use((client) => Effect.succeed(agentSkillLifecycle(client))));
 
@@ -638,7 +645,7 @@ export type Agent = Managed<"Agent", AgentProps, "agent">;
  * @resource
  * @product Multica
  */
-export const Agent = Resource<Agent>("Multica.Agent");
+export const Agent = declarable<Agent>()(Resource<Agent>("Multica.Agent"));
 export const AgentProvider = () =>
   Provider.effect(
     Agent,
@@ -699,7 +706,7 @@ export type Squad = Managed<"Squad", SquadProps, "squad">;
  * @resource
  * @product Multica
  */
-export const Squad = Resource<Squad>("Multica.Squad");
+export const Squad = declarable<Squad>()(Resource<Squad>("Multica.Squad"));
 export const SquadProvider = () =>
   Provider.effect(
     Squad,
@@ -733,7 +740,7 @@ export type SquadMember = Resource<
  * @resource
  * @product Multica
  */
-export const SquadMember = Resource<SquadMember>("Multica.SquadMember");
+export const SquadMember = declarable<SquadMember>()(Resource<SquadMember>("Multica.SquadMember"));
 export const SquadMemberProvider = () =>
   Provider.effect(SquadMember, Client.use((client) => Effect.succeed(memberLifecycle(client))));
 
@@ -813,7 +820,7 @@ export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
  * @resource
  * @product Multica
  */
-export const Autopilot = Resource<Autopilot>("Multica.Autopilot");
+export const Autopilot = declarable<Autopilot>()(Resource<Autopilot>("Multica.Autopilot"));
 export const AutopilotProvider = () =>
   Provider.effect(
     Autopilot,
@@ -824,7 +831,7 @@ export type AutopilotScheduleTrigger = Resource<
   "Multica.AutopilotScheduleTrigger", ScheduleTriggerInputs, typeof autopilotTriggerRecord.Type, never, Providers,
   { autopilotId: string; id: string }
 >;
-const scheduleTriggerResource = Resource<AutopilotScheduleTrigger>("Multica.AutopilotScheduleTrigger");
+const scheduleTriggerResource = declarable<AutopilotScheduleTrigger>()(Resource<AutopilotScheduleTrigger>("Multica.AutopilotScheduleTrigger"));
 /**
  * A cron schedule that starts an autopilot run. Pass an Effect `Cron` at second
  * zero; Alchemy stores it as Multica's five-field cron and timezone.
@@ -856,7 +863,7 @@ const scheduleTriggerResource = Resource<AutopilotScheduleTrigger>("Multica.Auto
  */
 export function AutopilotScheduleTrigger(
   id: string,
-  { cron, timezone, ...props }: PropsInput<Omit<AutopilotScheduleTriggerProps, "cron">> & Pick<AutopilotScheduleTriggerProps, "cron">,
+  { cron, timezone, ...props }: DeclaredProps<Omit<AutopilotScheduleTriggerProps, "cron">> & Pick<AutopilotScheduleTriggerProps, "cron">,
 ) {
   const schedule = scheduleCronFields(cron);
   return scheduleTriggerResource(id, { ...props, ...schedule, timezone: timezone ?? schedule.timezone });
@@ -906,7 +913,7 @@ export type AutopilotWebhookTrigger = Resource<
  * @resource
  * @product Multica
  */
-export const AutopilotWebhookTrigger = Resource<AutopilotWebhookTrigger>("Multica.AutopilotWebhookTrigger");
+export const AutopilotWebhookTrigger = declarable<AutopilotWebhookTrigger>()(Resource<AutopilotWebhookTrigger>("Multica.AutopilotWebhookTrigger"));
 export const AutopilotWebhookTriggerProvider = () =>
   Provider.effect(AutopilotWebhookTrigger, Client.use((client) => Effect.succeed(webhookTriggerLifecycle(client))));
 
@@ -935,7 +942,7 @@ export type AutopilotCollaborator = Resource<
  * @resource
  * @product Multica
  */
-export const AutopilotCollaborator = Resource<AutopilotCollaborator>("Multica.AutopilotCollaborator");
+export const AutopilotCollaborator = declarable<AutopilotCollaborator>()(Resource<AutopilotCollaborator>("Multica.AutopilotCollaborator"));
 export const AutopilotCollaboratorProvider = () =>
   Provider.effect(AutopilotCollaborator, Client.use((client) => Effect.succeed(collaboratorLifecycle(client))));
 
@@ -978,7 +985,7 @@ export type IssueView = Managed<"IssueView", IssueViewProps, "issueView">;
  * @resource
  * @product Multica
  */
-export const IssueView = Resource<IssueView>("Multica.IssueView");
+export const IssueView = declarable<IssueView>()(Resource<IssueView>("Multica.IssueView"));
 export const IssueViewProvider = () => Provider.effect(IssueView, Client.use((client) =>
   Effect.succeed(issueViewLifecycle(client))));
 
@@ -1005,7 +1012,7 @@ export type IssueViewPreference = Resource<"Multica.IssueViewPreference", IssueV
  * @resource
  * @product Multica
  */
-export const IssueViewPreference = Resource<IssueViewPreference>("Multica.IssueViewPreference");
+export const IssueViewPreference = declarable<IssueViewPreference>()(Resource<IssueViewPreference>("Multica.IssueViewPreference"));
 export const IssueViewPreferenceProvider = () => Provider.effect(IssueViewPreference, Client.use((client) =>
   Effect.succeed(issueViewPreferenceLifecycle(client))));
 
@@ -1078,7 +1085,7 @@ export type IssueWorkflow = Managed<"IssueWorkflow", IssueWorkflowProps, "issueW
  * @resource
  * @product Multica
  */
-export const IssueWorkflow = Resource<IssueWorkflow>("Multica.IssueWorkflow");
+export const IssueWorkflow = declarable<IssueWorkflow>()(Resource<IssueWorkflow>("Multica.IssueWorkflow"));
 export const IssueWorkflowProvider = () =>
   Provider.effect(
     IssueWorkflow,
@@ -1120,7 +1127,7 @@ export type SystemWakeup = Resource<
  * @resource
  * @product Multica
  */
-export const SystemWakeup = Resource<SystemWakeup>("Multica.SystemWakeup");
+export const SystemWakeup = declarable<SystemWakeup>()(Resource<SystemWakeup>("Multica.SystemWakeup"));
 export const SystemWakeupProvider = () =>
   Provider.effect(SystemWakeup, Client.use((client) => Effect.succeed(systemWakeupLifecycle(client))));
 
@@ -1151,7 +1158,7 @@ export type DefaultIssueWorkflow = Resource<
  * @resource
  * @product Multica
  */
-export const DefaultIssueWorkflow = Resource<DefaultIssueWorkflow>("Multica.DefaultIssueWorkflow");
+export const DefaultIssueWorkflow = declarable<DefaultIssueWorkflow>()(Resource<DefaultIssueWorkflow>("Multica.DefaultIssueWorkflow"));
 export const DefaultIssueWorkflowProvider = () =>
   Provider.effect(DefaultIssueWorkflow, Client.use((client) => Effect.succeed(defaultWorkflowLifecycle(client))));
 
@@ -1189,7 +1196,7 @@ export type McpServer = Managed<"McpServer", McpServerProps, "mcpServer">;
  * @resource
  * @product Multica
  */
-export const McpServer = Resource<McpServer>("Multica.McpServer");
+export const McpServer = declarable<McpServer>()(Resource<McpServer>("Multica.McpServer"));
 export const McpServerProvider = () => Provider.effect(McpServer, Client.use((client) =>
   Effect.succeed(mcpServerLifecycle(client))));
 
@@ -1222,7 +1229,7 @@ export type RuntimeProfile = Managed<"RuntimeProfile", RuntimeProfileProps, "run
  * @resource
  * @product Multica
  */
-export const RuntimeProfile = Resource<RuntimeProfile>("Multica.RuntimeProfile");
+export const RuntimeProfile = declarable<RuntimeProfile>()(Resource<RuntimeProfile>("Multica.RuntimeProfile"));
 export const RuntimeProfileProvider = () => Provider.effect(RuntimeProfile, Client.use((client) =>
   Effect.succeed(runtimeProfileLifecycle(client))));
 
@@ -1250,7 +1257,7 @@ export type RuntimeSettings = Resource<
  * @resource
  * @product Multica
  */
-export const RuntimeSettings = Resource<RuntimeSettings>("Multica.RuntimeSettings");
+export const RuntimeSettings = declarable<RuntimeSettings>()(Resource<RuntimeSettings>("Multica.RuntimeSettings"));
 export const RuntimeSettingsProvider = () => Provider.effect(RuntimeSettings, Client.use((client) =>
   Effect.succeed(runtimeSettingsLifecycle(client))));
 

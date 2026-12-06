@@ -40,7 +40,19 @@ export default Alchemy.Stack(
 );
 ```
 
-Pass a yielded resource directly into another resource’s relationship input. For example, use `leader: agent` on a squad, `lead: agent` on a project, or `assignee: squad` on an autopilot. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
+Pass a yielded resource directly into another resource’s relationship input. For example, use `leader: agent` on a squad, `lead: agent` on a project, or `assignee: squad` on an autopilot. A relationship input also accepts the resource's declaration without `yield*`, at any depth, so stacks can declare resources as top-level constants:
+
+```ts
+export const Roadmap = Multica.Project("Roadmap", { title: "Roadmap" });
+
+export const Source = Multica.ProjectRepository("Source", {
+  project: Roadmap,
+  url: "https://github.com/acme/app",
+  ref: "main",
+});
+```
+
+Alchemy yields `Roadmap` when it yields `Source`, so the plan creates the project first and destroys it last. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
 
 Top-level managed resources support lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Multica has no tags, so resources with descriptions carry an `[alchemy:instance=…]` marker at the end of their description (triggers use the label, issue views the display document, remote skills `config.alchemy_instance_id`). A retried deployment uses it to recover a create whose HTTP response was lost, and `alchemy unsafe nuke` uses it to find only Alchemy-owned objects. MCP servers carry no marker, so nuke never lists them.
 
