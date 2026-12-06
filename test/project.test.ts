@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { runWithPlatform } from "./support.ts";
 import { Stack } from "alchemy";
 import { ProjectDirectory, ProjectRepository, providers } from "../src/index.ts";
 import { Effect } from "effect";
@@ -83,7 +84,7 @@ test("recover a directory attachment after a lost create response and edit its r
 });
 
 test("flat stack declarations preserve attachment identity and nested Multica fields", async () => {
-  const [repository, directory] = await Effect.runPromise(Effect.gen(function* () {
+  const [repository, directory] = await runWithPlatform(Effect.gen(function* () {
     const repo = yield* ProjectRepository("Source", {
       project: "p", url: "https://github.com/acme/app", ref: "v2", defaultBranchHint: "main",
       label: "Source", position: 0,

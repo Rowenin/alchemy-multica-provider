@@ -2,11 +2,11 @@ import { Effect, Redacted, Schema as S } from "effect";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { api, records, wireFields } from "./Api.ts";
-import type { makeClient } from "./Client.ts";
-import { lifecycle } from "./lifecycle.ts";
+import type { MulticaClient } from "./Client.ts";
+import { lifecycle, markedInstance } from "./lifecycle.ts";
 import { agentInput, id as resourceId, type AgentProps, type RuntimeSkillOverride } from "./relationships.ts";
 
-type Client = ReturnType<typeof makeClient>;
+type Client = MulticaClient;
 type Agent = typeof records.agent.Type;
 type Desired = ReturnType<typeof agentInput>;
 
@@ -97,12 +97,21 @@ export function agentLifecycle(client: Client) {
   });
   const service = (old?: Desired) => lifecycle({
     ...agents,
-    create: (news: Desired) => apply(undefined, news, old),
+    // multica server/internal/handler/agent.go: names stay reserved after archive, so reuse an archived Alchemy agent.
+    create: (news: Desired) => list().pipe(
+      Effect.map((rows) => rows.find((row) => row.archivedAt && row.name === news.name.trim() && markedInstance(row.description))),
+      Effect.flatMap((dormant) => dormant
+        ? apply(dormant.id, { ...news, archived: news.archived ?? false }, old)
+        : apply(undefined, news, old)),
+    ),
     update: (id: string, news: Desired) => apply(id, news, old),
     remove: (id: string) => agents.get(id).pipe(Effect.flatMap((row) => row.archivedAt ? Effect.void : agents.remove(id))),
   }, list, undefined, () => true);
+  const base = service();
   return {
-    ...service(),
+    ...base,
+    // alchemy Provider.ts nuke: an archived agent cannot be deleted further, so list leaves it out.
+    list: () => base.list().pipe(Effect.map((rows) => rows.filter((row) => !row.archivedAt))),
     diff: ({ news, output }: { news: Input<AgentProps>; output?: Agent }) => Effect.sync(() => {
       if (output && isResolved(news) && news.archived !== undefined && !!output.archivedAt !== news.archived)
         return { action: "update" as const };

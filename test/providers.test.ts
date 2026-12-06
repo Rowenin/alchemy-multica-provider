@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { runWithPlatform } from "./support.ts";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import { lifecycle } from "../src/lifecycle.ts";
 import { skillLifecycle } from "../src/skill.ts";
 
 test("registered providers include every managed resource", async () => {
-  const registry = await Effect.runPromise(
+  const registry = await runWithPlatform(
     Providers.pipe(Effect.provide(providers({ token: "test", workspaceId: "workspace" }))),
   );
   expect(Object.keys(registry.providers).sort()).toEqual(
@@ -21,7 +22,6 @@ test("registered providers include every managed resource", async () => {
       "AutopilotScheduleTrigger",
       "AutopilotWebhookTrigger",
       "DefaultIssueWorkflow",
-      "Issue",
       "IssueView",
       "IssueViewPreference",
       "IssueWorkflow",
@@ -38,6 +38,8 @@ test("registered providers include every managed resource", async () => {
       "Skill",
       "Squad",
       "SquadMember",
+      "SystemWakeup",
+      "WorkspaceMember",
     ].map((name) => "Multica." + name),
   );
 });
@@ -264,7 +266,7 @@ test("runtime lookup resolves visible runners by ID, display name or provider an
     { id: "first", name: "host", custom_name: "Build host", provider: "codex", status: "offline" },
     { id: "second", name: "host", provider: "codex", status: "online", profile_id: "p", daemon_id: "d" },
   ];
-  await Effect.runPromise(
+  await runWithPlatform(
     Effect.gen(function* () {
       const registry = yield* Providers;
       const lookup = registry.get<import("../src/index.ts").Runtime>("Multica.Runtime")!.lookup!;

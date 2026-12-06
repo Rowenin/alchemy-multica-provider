@@ -1,13 +1,13 @@
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
-import type { makeClient } from "./Client.ts";
+import type { MulticaClient } from "./Client.ts";
 import { agentSkillKey, type AgentSkillProps, type AgentSkillKey } from "./relationships.ts";
 
 const assignments = S.Array(S.Struct({ id: S.String, enabled: S.optional(S.Boolean) }));
 type Assignment = AgentSkillKey & { enabled: boolean };
 
-export function agentSkillLifecycle(client: ReturnType<typeof makeClient>) {
+export function agentSkillLifecycle(client: MulticaClient) {
   const lookup = (key: AgentSkillKey) =>
     client.callAs(assignments)("ListAgentSkills", { params: { id: key.agentId } }).pipe(
       Effect.map((rows) => {

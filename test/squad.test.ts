@@ -1,3 +1,4 @@
+import type { ProjectMember } from "../src/index.ts";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { makeClient } from "../src/Client.ts";
@@ -71,7 +72,7 @@ test("membership recovers a lost add, updates a role, and removes only the selec
   expect(await Effect.runPromise(service.read({ olds: news }))).toEqual(member);
   const updated = await Effect.runPromise(service.reconcile({ news: { ...news, role: "Test" }, output: member }));
   expect(updated).toMatchObject({ id: member.id, role: "Test" });
-  const human = await Effect.runPromise(service.reconcile({ news: { squad: "s", memberId: "a" }, output: updated }));
+  const human = await Effect.runPromise(service.reconcile({ news: { squad: "s", member: { userId: "a" } as unknown as ProjectMember }, output: updated }));
   expect(human).toMatchObject({ memberType: "member", memberId: "a", role: "" });
   await Effect.runPromise(service.delete({ output: human }));
   await Effect.runPromise(service.delete({ output: human }));

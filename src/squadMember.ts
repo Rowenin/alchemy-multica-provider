@@ -2,7 +2,7 @@ import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema } from "effect";
 import { api, squadMemberRecord } from "./Api.ts";
-import type { makeClient } from "./Client.ts";
+import type { MulticaClient } from "./Client.ts";
 import { membershipKey, type MembershipKey, type SquadMemberProps } from "./relationships.ts";
 
 function sameMembership(a: MembershipKey, b: MembershipKey) {
@@ -10,7 +10,7 @@ function sameMembership(a: MembershipKey, b: MembershipKey) {
 }
 type Member = typeof squadMemberRecord.Type;
 
-export function memberLifecycle(client: ReturnType<typeof makeClient>) {
+export function memberLifecycle(client: MulticaClient) {
   const lookup = (key: MembershipKey) =>
     client.callAs(Schema.Array(squadMemberRecord))("ListSquadMembers", { params: { id: key.squadId } }).pipe(
       Effect.map((rows) => rows.find((row) => sameMembership(row, key))),

@@ -1,15 +1,14 @@
 import { Effect, Schema as S } from "effect";
-import type { makeClient } from "./Client.ts";
+import type { MulticaClient } from "./Client.ts";
 import { labelAssignmentKey, type LabelAssignmentKey, type LabelAssignmentInputs } from "./relationships.ts";
 
 const operations = {
-  issue: { list: "ListLabelsForIssue", attach: "AttachLabel", detach: "DetachLabel" },
   agent: { list: "ListLabelsForAgent", attach: "AttachLabelToAgent", detach: "DetachLabelFromAgent" },
   skill: { list: "ListLabelsForSkill", attach: "AttachLabelToSkill", detach: "DetachLabelFromSkill" },
 } as const;
 const labelList = S.Struct({ labels: S.Array(S.Struct({ id: S.String })) });
 
-export function labelAssignmentLifecycle(client: ReturnType<typeof makeClient>) {
+export function labelAssignmentLifecycle(client: MulticaClient) {
   const lookup = (key: LabelAssignmentKey) =>
     client.callAs(labelList)(operations[key.resourceType].list, { params: { id: key.resourceId } }).pipe(
       Effect.map(({ labels }) => labels.some(({ id }) => id === key.labelId) ? key : undefined),

@@ -2,19 +2,25 @@ import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
 import { projectMemberRecord } from "./Api.ts";
-import { MulticaError, type makeClient } from "./Client.ts";
+import { MulticaError, type MulticaClient } from "./Client.ts";
 import type { Project } from "./Providers.ts";
-import { id } from "./relationships.ts";
+import { id, userId, type MemberInput } from "./relationships.ts";
 
-export type ProjectMemberProps = { project: Project | string; userId: string };
+export type ProjectMemberProps = {
+  /** The project: a `Project` resource or project ID. Changing it replaces the membership. */
+  project: Project | string;
+} & (
+  | { /** A `WorkspaceMember` lookup or user ID. Changing it replaces the membership. */ member: MemberInput; userId?: never }
+  | { member?: never; /** User ID. Changing it replaces the membership. */ userId: string }
+);
 type Member = typeof projectMemberRecord.Type;
 export type ProjectMemberKey = Pick<Member, "projectId" | "userId">;
 
 const roster = S.Struct({ members: S.Array(projectMemberRecord) });
-const keyOf = (props: ProjectMemberProps) => ({ projectId: id(props.project), userId: props.userId });
+const keyOf = (props: ProjectMemberProps) => ({ projectId: id(props.project), userId: userId(props.member ?? props.userId) });
 const matches = (a: ProjectMemberKey, b: ProjectMemberKey) => a.projectId === b.projectId && a.userId === b.userId;
 
-export function projectMemberLifecycle(client: ReturnType<typeof makeClient>) {
+export function projectMemberLifecycle(client: MulticaClient) {
   const lookup = (key: ProjectMemberKey) =>
     client.callAs(roster)("ListProjectMembers", { params: { id: key.projectId } }).pipe(
       Effect.map(({ members }) => members.find((member) => matches(member, key))),

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Effect } from "effect";
 import { MulticaError } from "./Client.ts";
 
@@ -17,6 +18,18 @@ const missing = <T>(result: Result<T>) =>
   );
 
 export const instanceMarker = (instanceId: string) => "[alchemy:instance=" + instanceId + "]";
+
+/** The Alchemy instance that stamped this text with {@link instanceMarker}, if any. */
+export const markedInstance = (text: string | null | undefined) =>
+  text?.match(/\[alchemy:instance=([^\]]+)\]$/)?.[1];
+
+/** True when every field the caller set already has that value on the record. */
+export const unchanged = (record: object, desired: object) =>
+  Object.entries(desired).every(
+    ([key, value]) =>
+      value === undefined ||
+      (key in record && isDeepStrictEqual(value, (record as Record<string, unknown>)[key])),
+  );
 
 interface Operations<P, T> {
   get(id: string): Result<T>;
@@ -39,9 +52,10 @@ export function mapInputs<P, Wire, T>(
 export function lifecycle<P extends { description?: string }, T extends Identified>(
   operations: Operations<P, T>,
   list: () => Result<readonly T[]>,
-  owns?: (record: T, instanceId: string) => boolean,
+  owner?: (record: T) => string | undefined,
   active: (record: T) => boolean = (record) => !record.archivedAt,
 ) {
+  const ownerOf = (record: T) => markedInstance(record.description) ?? owner?.(record);
   // Multica assigns the UUID. Alchemy persists its instance ID before create,
   // so a retry can recover the UUID if the original HTTP response was lost.
   const lookup = ({ id }: { id: string }) =>
@@ -51,11 +65,7 @@ export function lifecycle<P extends { description?: string }, T extends Identifi
   const recover = (instanceId: string) =>
     list().pipe(
       Effect.flatMap((all) => {
-        const owned = all.filter(
-          (record) =>
-            active(record) &&
-            (record.description?.endsWith(instanceMarker(instanceId)) || owns?.(record, instanceId)),
-        );
+        const owned = all.filter((record) => active(record) && ownerOf(record) === instanceId);
         return owned.length > 1
           ? Effect.fail(
               new MulticaError({
@@ -73,7 +83,12 @@ export function lifecycle<P extends { description?: string }, T extends Identifi
       : recover(instanceId);
   return {
     stables: ["id"] as "id"[],
-    list: () => list().pipe(Effect.map((records) => records.filter(active))),
+    list: () =>
+      list().pipe(
+        Effect.map((records) =>
+          records.filter((record) => active(record) && ownerOf(record) !== undefined),
+        ),
+      ),
     lookup,
     read: ({ output, instanceId }: { output?: T; instanceId: string }) =>
       observe(output, instanceId),
@@ -91,9 +106,9 @@ export function lifecycle<P extends { description?: string }, T extends Identifi
         ...news,
         description: [news.description, instanceMarker(instanceId)].filter(Boolean).join("\n"),
       };
-      return current
-        ? yield* operations.update(current.id, desired)
-        : yield* operations.create(desired);
+      if (!current) return yield* operations.create(desired);
+      if (unchanged(current, desired)) return current;
+      return yield* operations.update(current.id, desired);
     }),
     delete: Effect.fn(function* ({ output }: { output: T }) {
       if (yield* lookup(output)) yield* missing(operations.remove(output.id));

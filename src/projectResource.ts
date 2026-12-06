@@ -2,7 +2,7 @@ import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
 import { projectResourceRecord, wireFields } from "./Api.ts";
-import type { makeClient } from "./Client.ts";
+import type { MulticaClient } from "./Client.ts";
 import { projectResourceInput, type ProjectResourceProps } from "./relationships.ts";
 
 type Attachment = typeof projectResourceRecord.Type;
@@ -19,7 +19,7 @@ function matchesRef(row: Attachment, desired: Desired) {
     a.localPath === b.localPath.trim() && (a.executionMode ?? "in_place") === (b.executionMode ?? "in_place");
 }
 
-export function attachmentLifecycle(client: ReturnType<typeof makeClient>) {
+export function attachmentLifecycle(client: MulticaClient) {
   const list = (projectId: string) =>
     client.callAs(S.Struct({ resources: S.Array(projectResourceRecord) }))("ListProjectResources", {
       params: { id: projectId },

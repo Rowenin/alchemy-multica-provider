@@ -1,10 +1,10 @@
 import { Effect } from "effect";
 import { api } from "./Api.ts";
-import type { makeClient } from "./Client.ts";
+import type { MulticaClient } from "./Client.ts";
 import { lifecycle, mapInputs } from "./lifecycle.ts";
 import { squadInput, type SquadProps } from "./relationships.ts";
 
-export function squadLifecycle(client: ReturnType<typeof makeClient>) {
+export function squadLifecycle(client: MulticaClient) {
   const squads = api(client).squads;
   const create = Effect.fn(function* ({ instructions, handoffMode, ...props }: ReturnType<typeof squadInput>) {
     const squad = yield* squads.create(props);

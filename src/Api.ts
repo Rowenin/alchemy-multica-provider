@@ -1,44 +1,108 @@
 import { Effect, Option, Schema as S, Stream } from "effect";
-import { MulticaError, type makeClient, type RequestOptions } from "./Client.ts";
+import { MulticaError, type MulticaClient, type RequestOptions } from "./Client.ts";
 
-type Http = ReturnType<typeof makeClient>;
+type Http = MulticaClient;
 export type Priority = "urgent" | "high" | "medium" | "low" | "none";
 export type RuntimeProfileProps = {
+  /** Name shown for the profile and the runtimes it defines. */
   displayName: string;
+  /** Daemon that runs the profile. Changing it on a bound profile replaces the profile. */
   daemonId?: string;
+  /** Executable the daemon launches, for example `claude` or `codex`. */
   commandName: string;
+  /** Free-text description. Alchemy appends its instance marker to it. */
   description?: string;
+  /** Arguments passed to the command on every launch. */
   fixedArgs?: string[];
+  /** Whether daemons may register runtimes from this profile. */
   enabled?: boolean;
-} & ({ runtimeType: string; protocolFamily?: string } | { protocolFamily: string; runtimeType?: string });
+} & (
+  | {
+      /** Runtime kind, for example `claude`. Changing it replaces the profile. */
+      runtimeType: string;
+      /** Wire protocol the daemon speaks to the command. Changing it replaces the profile. */
+      protocolFamily?: string;
+    }
+  | {
+      /** Wire protocol the daemon speaks to the command. Changing it replaces the profile. */
+      protocolFamily: string;
+      /** Runtime kind, for example `claude`. Changing it replaces the profile. */
+      runtimeType?: string;
+    }
+);
 
 export interface LabelProps {
+  /** Label text. */
   name: string;
+  /** Hex color, for example `#3478b9`. */
   color: string;
+  /** Free-text description. Alchemy appends its instance marker to it. */
   description?: string;
+  /**
+   * What the label applies to. Changing it replaces the label.
+   * @default "issue"
+   */
   resourceType?: "issue" | "skill" | "agent";
 }
 export type ProjectAttachment = {
+  /** Display label for the attachment. `null` clears it. */
   label?: string | null;
+  /** Sort position among the project's resources. */
   position?: number;
 } & (
-  | { resourceType: "github_repo"; resourceRef: { url: string; ref?: string; defaultBranchHint?: string } }
-  | { resourceType: "local_directory"; resourceRef: {
-      localPath: string; daemonId: string; label?: string; executionMode?: "in_place" | "worktree"
-    } }
+  | {
+      /** Attachment kind. Changing it replaces the attachment. */
+      resourceType: "github_repo";
+      resourceRef: {
+        /** Repository URL. */
+        url: string;
+        /** Branch, tag, or commit agents check out. */
+        ref?: string;
+        /** Default branch name, used when `ref` is unset. */
+        defaultBranchHint?: string;
+      };
+    }
+  | {
+      /** Attachment kind. Changing it replaces the attachment. */
+      resourceType: "local_directory";
+      resourceRef: {
+        /** Absolute path on the daemon's machine. */
+        localPath: string;
+        /** Daemon that owns the directory. */
+        daemonId: string;
+        /** Display label for the directory itself. */
+        label?: string;
+        /** Run in the directory itself, or in a git worktree created from it. */
+        executionMode?: "in_place" | "worktree";
+      };
+    }
 );
 
 export interface ProjectInput {
+  /** Project title. */
   title: string;
+  /** Free-text description. Alchemy appends its instance marker to it. */
   description?: string;
+  /** Emoji or icon name. `null` clears it. */
   icon?: string | null;
+  /**
+   * `workspace` lets every member see the project. `private` limits it to project members.
+   * @default "workspace"
+   */
   visibility?: "private" | "workspace";
+  /** User IDs of the members of a private project. */
   memberIds?: string[];
+  /** @default "planned" */
   status?: "planned" | "in_progress" | "paused" | "completed" | "cancelled";
+  /** @default "none" */
   priority?: Priority;
+  /** Kind of the project lead. `null` clears the lead. */
   leadType?: "member" | "agent" | null;
+  /** User or agent ID of the project lead. */
   leadId?: string | null;
+  /** Start date, `YYYY-MM-DD`. */
   startDate?: string | null;
+  /** Due date, `YYYY-MM-DD`. */
   dueDate?: string | null;
 }
 export interface IssueInput {
@@ -99,22 +163,45 @@ export type AgentMcpConfig = {
 };
 
 export interface AgentInput {
+  /** Agent name shown in Multica. */
   name: string;
+  /** Runtime that runs the agent's tasks. */
   runtimeId: string;
+  /** Free-text description. Alchemy appends its instance marker to it. */
   description?: string;
+  /** System instructions the agent receives on every task. */
   instructions?: string;
+  /** Avatar image URL. */
   avatarUrl?: string;
+  /** Model ID the runtime should use. Unset uses the runtime's default. */
   model?: string;
+  /** Reasoning effort, from the model's supported levels. */
   thinkingLevel?: string;
+  /** Service tier, from the model's supported tiers. */
   serviceTier?: string;
+  /**
+   * Tasks the agent may run at once.
+   * @default 6
+   */
   maxConcurrentTasks?: number;
+  /** Runtime-specific settings, passed through unchanged. */
   runtimeConfig?: Record<string, unknown>;
+  /** Extra command-line arguments for the runtime. */
   customArgs?: string[];
+  /**
+   * Who can see the agent.
+   * @default "private"
+   */
   visibility?: "workspace" | "private";
+  /** `private`: only the owner can invoke the agent. `public_to`: the `invocationTargets` allow-list can. */
   permissionMode?: "private" | "public_to";
+  /** Who may invoke the agent when `permissionMode` is `public_to`. */
   invocationTargets?: { targetType: "workspace" | "member" | "team"; targetId?: string }[];
+  /** Inline MCP server configuration. `null` clears it. */
   mcpConfig?: AgentMcpConfig | null;
+  /** Composio toolkits the agent may use. Prefer `apps`. */
   composioToolkitAllowlist?: string[] | null;
+  /** Suggested prompts shown when a member starts a chat with the agent. */
   conversationStarters?: { label: string; prompt: string }[];
 }
 export type AgentStatus = "idle" | "working" | "blocked" | "error" | "offline";
@@ -124,59 +211,102 @@ export type AgentUpdate = Partial<AgentInput> & {
 };
 export type AgentCreate = AgentInput & { customEnv?: Record<string, string>; skillIds?: string[]; template?: string };
 export interface SquadInput {
+  /** Squad name. */
   name: string;
+  /** Agent ID of the squad leader. */
   leaderId: string;
+  /** Free-text description. Alchemy appends its instance marker to it. */
   description?: string;
+  /** Avatar image URL. */
   avatarUrl?: string;
 }
 export interface SquadSettings {
+  /** Instructions every squad member receives. */
   instructions?: string;
+  /**
+   * `leader` routes work through the leader. `direct` lets members hand off to each other.
+   * @default "leader"
+   */
   handoffMode?: "leader" | "direct";
 }
 export interface SkillProps {
+  /** Skill name. */
   name: string;
+  /** Free-text description. Alchemy appends its instance marker to it. */
   description?: string;
+  /** `SKILL.md` content. */
   content?: string;
+  /** Skill configuration, stored as JSON. */
   config?: Record<string, unknown>;
+  /** Supporting files bundled with the skill, by relative path. */
   files?: { path: string; content: string }[];
 }
 export interface AutopilotInput {
+  /** Autopilot title. */
   title: string;
+  /** Task prompt. Alchemy appends its instance marker to it. */
   description?: string;
+  /** Project that receives created issues. `null` clears it. */
   projectId?: string | null;
+  /** Kind of the assignee. */
   assigneeType?: "agent" | "squad";
+  /** Agent or squad ID that runs the autopilot. */
   assigneeId: string;
+  /** `create_issue` files an issue per run. `run_only` runs without an issue. */
   executionMode: "create_issue" | "run_only";
+  /** Title template for created issues. `null` clears it. */
   issueTitleTemplate?: string | null;
+  /** Members subscribed to created issues. */
   subscribers?: { userType: "member"; userId: string }[];
 }
 export type AutopilotStatus = "active" | "paused" | "archived";
 
 export interface WorkflowStatus {
+  /** Status name. Multica reuses an active status with the same name. */
   name: string;
+  /** Status category, applied only when the status is created. */
   category?: "unstarted" | "started" | "done" | "closed";
+  /** Hex color, applied only when the status is created. */
   color?: string;
+  /** Status icon, applied only when the status is created. */
   icon?: "" | "dotted" | "circle" | "half" | "three_quarters" | "check" | "slash" | "cross";
 }
 
 export type WorkflowStepStatus =
-  | { statusKey: string; newStatus?: never }
-  | { newStatus: WorkflowStatus; statusKey?: never };
+  | {
+      /** Key of an existing workspace status. */
+      statusKey: string;
+      newStatus?: never;
+    }
+  | {
+      /** A shared workspace status to reuse or create by name. */
+      newStatus: WorkflowStatus;
+      statusKey?: never;
+    };
 
 export interface WorkflowHandoff {
+  /** Who picks up issues in this column. */
   handler?: {
     type: "none" | "agent" | "squad" | "member" | "project_lead";
+    /** Agent, squad, or user ID, for those handler types. */
     id?: string;
   };
+  /** Instructions the handler receives for this step. */
   instructions?: string;
+  /** Status key the handler moves the issue to when done. */
   nextStatusKey?: string;
+  /** Status key the handler moves the issue back to when it rejects it. */
   backStatusKey?: string;
 }
 
 export interface IssueWorkflowInput {
+  /** Workflow name. */
   name: string;
+  /** Free-text description. Alchemy appends its instance marker to it. */
   description?: string;
+  /** Board columns in order. Supplying it replaces the column configuration. */
   steps?: (WorkflowStepStatus & WorkflowHandoff)[];
+  /** Old status key to new status key, for statuses an edit removes while issues still use them. */
   statusMapping?: Record<string, string>;
 }
 
@@ -247,6 +377,11 @@ const labelRecord = recordSchema({
 });
 
 export const records = {
+  workspaceMember: recordSchema({
+    ...identity, userId: S.NonEmptyString, role: S.Literals(["owner", "admin", "member", "guest"]),
+    name: S.String, email: S.String, avatarUrl: optionalText, createdAt: S.String,
+    projectIds: S.optional(S.Array(S.String)),
+  }),
   mcpServer: recordSchema({
     ...identity, name: S.String, transport: S.String, agentCount: S.optional(S.Number),
   }),

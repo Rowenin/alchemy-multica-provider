@@ -1,9 +1,9 @@
 import type { Priority, ProjectInput } from "./Api.ts";
 import type { Agent, Label, Project, Squad } from "./Providers.ts";
-import { actor, id } from "./relationships.ts";
+import { actor, id, userId, type MemberRef } from "./relationships.ts";
 
 type ActorId = { type: "member" | "agent" | "squad"; id: string };
-type FilterActor = Agent | Squad | ActorId;
+type FilterActor = Agent | Squad | MemberRef | ActorId;
 type ActorKey = `${ActorId["type"]}:${string}`;
 type Status = "backlog" | "todo" | "in_progress" | "in_review" | "done" | "blocked" | "cancelled" | (string & {});
 type Relation = "assigned" | "created" | "my_agents" | "subscribed" | "blocked";
@@ -35,28 +35,51 @@ type Condition = { type: "condition"; id?: string; negated?: boolean } & (
 );
 type Group<T> = { type: "group"; id?: string; match: "all" | "any"; children: T[] };
 
+/** A saved issue filter. Resource references are translated to Multica IDs. */
 export type IssueViewQuery = {
+  /** Issue status keys to include. */
   statusFilters?: Status[];
+  /** Priorities to include. */
   priorityFilters?: Priority[];
+  /** Assignees to include: agents, squads, members, or actor IDs. */
   assigneeFilters?: FilterActor[];
+  /** Also include unassigned issues. */
   includeNoAssignee?: boolean;
+  /** Creators to include. */
   creatorFilters?: FilterActor[];
+  /** Projects to include: `Project` resources or IDs. */
   projectFilters?: (Project | string)[];
+  /** Also include issues without a project. */
   includeNoProject?: boolean;
+  /** Project statuses to include. */
   projectStatusFilters?: DimensionValues["projectStatus"][];
+  /** Labels to include: `Label` resources or IDs. */
   labelFilters?: (Label | string)[];
+  /** Your relation to the issue. */
   relationFilters?: Relation[];
+  /** Due-date buckets to include. */
   dueDateFilters?: DueDate[];
+  /** Dimensions whose filter is inverted (exclude instead of include). */
   negatedFilters?: (keyof DimensionValues)[];
+  /** Custom property filters by property key. */
   propertyFilters?: Record<string, PropertyValue[]>;
+  /** A nested all/any condition tree. `null` clears it. */
   advancedFilter?: Group<Condition | Group<Condition>> | null;
+  /** Only issues an agent is working on. */
   agentRunningFilter?: boolean;
+  /** Only issues assigned to an idle agent. */
   agentIdleFilter?: boolean;
+  /** Only unread issues. */
   unreadFilter?: boolean;
+  /** Created or updated date range. `null` clears it. */
   dateFilter?: DateFilter | null;
 };
 
-const filterActor = (value: FilterActor): ActorId => "type" in value ? value : actor(value);
+const filterActor = (value: FilterActor): ActorId => {
+  if ("type" in value) return value;
+  if ("userId" in value) return { type: "member", id: userId(value) };
+  return actor(value);
+};
 
 function encodeCondition(condition: Condition) {
   switch (condition.field) {

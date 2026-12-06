@@ -2,18 +2,25 @@ import type { Redacted } from "effect";
 import type { Output } from "alchemy/Output";
 import type * as Api from "./Api.ts";
 
-// Alchemy resolves resource inputs to their attribute records before reconcile.
-// Keep the resource type in the declaration so a label can't be used as a project.
 type Ref<Name extends string> = { readonly Type: `Multica.${Name}`; readonly id: Output<string> };
+
+// review.md §2 widening casts: alchemy/Provider.ts types reconcile `news` as declared Props, but the engine passes resolved values.
+const resolved = <T>(value: Output<T>): T => value as unknown as T;
 type Agent = Ref<"Agent">;
 type Squad = Ref<"Squad">;
 type Project = Ref<"Project">;
 
 export function id(resource: Ref<string> | string): string {
-  return typeof resource === "string" ? resource : (resource as unknown as { id: string }).id;
+  return typeof resource === "string" ? resource : resolved(resource.id);
 }
 
 type Choice<New, Old> = (New & { [K in keyof Old]?: never }) | (Old & { [K in keyof New]?: never });
+export type MemberRef = { readonly Type: "Multica.ProjectMember" | "Multica.WorkspaceMember"; readonly userId: Output<string> };
+export type MemberInput = MemberRef | string;
+export function userId(member: MemberInput): string {
+  return typeof member === "string" ? member : resolved(member.userId);
+}
+
 type AgentOrSquad = Agent | Squad;
 export function actor(resource: AgentOrSquad) {
   // The resolved record has no Alchemy Type tag. leaderId is required in
@@ -29,31 +36,70 @@ type Runner = Ref<"Runtime"> | string;
 type ModelRef = Ref<"RuntimeModel"> & { readonly runtimeId: Output<string> };
 type ManualModel = { runtime: Runner; model: string };
 
-export type RuntimeSkillOverride = { key: string; name?: string } & (
-  | { root: "provider" | "universal"; plugin?: never }
-  | { root: "plugin"; plugin: string }
+/** A runtime-provided skill to turn off for one agent. */
+export type RuntimeSkillOverride = {
+  /** Skill key as the runtime reports it. */
+  key: string;
+  /** Skill display name, for matching. */
+  name?: string;
+} & (
+  | { /** Where the runtime loads the skill from. */ root: "provider" | "universal"; plugin?: never }
+  | { /** Where the runtime loads the skill from. */ root: "plugin"; /** Plugin that ships the skill. */ plugin: string }
 );
+/** A Composio toolkit connected to an agent. */
 export interface AgentApp {
+  /** Composio toolkit slug, for example `github`. */
   toolkitSlug: string;
+  /** Use each member's own connection, or one shared team connection. */
   accountScope: "personal" | "team";
+  /** How much the agent may do with the toolkit. */
   level?: "read" | "confirm_writes" | "write";
 }
 export type AgentSettings = {
+  /** Archive the agent (`true`) or restore it (`false`). */
   archived?: boolean;
+  /** Agent status, for example `offline` to pause it. */
   status?: Api.AgentStatus;
+  /** Who can see tool-call details in the agent's transcripts. */
   toolDetailsVisibility?: "everyone" | "restricted";
+  /** Multica template to create the agent from. Applies only at creation. */
   template?: string;
+  /** Environment variables for the agent's runtime, sent as secrets. */
   customEnv?: Record<string, Redacted.Redacted<string>>;
+  /** Inline MCP servers, by name, or a whole MCP document. `null` clears it. */
   mcpConfig?: Record<string, Redacted.Redacted<Api.McpServerConfig>> | Redacted.Redacted<Api.AgentMcpConfig> | null;
-  mcpServers?: (Choice<{ server: Ref<"McpServer"> | string }, { serverId: string }> & { enabled?: boolean })[];
+  /** Workspace MCP servers to attach. Servers left out of a later list are detached. */
+  mcpServers?: (Choice<
+    { /** An `McpServer` resource or server ID. */ server: Ref<"McpServer"> | string },
+    { /** Workspace MCP server ID. */ serverId: string }
+  > & {
+    /**
+     * Whether the attached server is active.
+     * @default true
+     */
+    enabled?: boolean;
+  })[];
+  /** Runtime-provided skills to turn off. */
   disabledRuntimeSkills?: RuntimeSkillOverride[];
+  /** Skills attached to the agent. This list replaces the agent's skills; use `AgentSkill` to manage one at a time. */
   skills?: (Ref<"Skill"> | string)[];
-} & Choice<{ apps?: AgentApp[] }, { composioToolkitAllowlist?: string[] | null }>;
+} & Choice<
+  { /** Composio toolkits the agent may use. */ apps?: AgentApp[] },
+  { /** Composio toolkit slugs. Superseded by `apps`. */ composioToolkitAllowlist?: string[] | null }
+>;
 
 export type AgentProps = Omit<Api.AgentInput, "runtimeId" | "model" | "mcpConfig" | "composioToolkitAllowlist"> & AgentSettings &
   (
-    | (Choice<{ runtime: Runner }, { runtimeId: string }> & { model?: string })
-    | { runtime: ModelRef | ManualModel; runtimeId?: never; model?: never }
+    | (Choice<
+        { /** A `Runtime` lookup or runtime ID. */ runtime: Runner },
+        { /** Runtime ID. */ runtimeId: string }
+      > & { /** Model ID. Unset uses the runtime's default. */ model?: string })
+    | {
+        /** A `RuntimeModel` lookup, or `{ runtime, model }`, selecting runtime and model together. */
+        runtime: ModelRef | ManualModel;
+        runtimeId?: never;
+        model?: never;
+      }
   );
 
 export const agentInput = ({ runtime, runtimeId, model, mcpServers, ...fields }: AgentProps) => {
@@ -62,44 +108,67 @@ export const agentInput = ({ runtime, runtimeId, model, mcpServers, ...fields }:
   if (runtime && typeof runtime === "object") {
     if ("runtime" in runtime)
       return { ...props, runtimeId: id(runtime.runtime), model: runtime.model };
-    if ("runtimeId" in runtime) {
-      // Alchemy resolves both output attributes before invoking the provider.
-      const selected = runtime as unknown as { runtimeId: string; id: string };
-      return { ...props, runtimeId: selected.runtimeId, model: selected.id };
-    }
+    if ("runtimeId" in runtime)
+      return { ...props, runtimeId: resolved(runtime.runtimeId), model: resolved(runtime.id) };
   }
   return { ...props, runtimeId: runtime === undefined ? runtimeId! : id(runtime), model };
 };
 
 export type SquadProps = Api.SquadSettings & Omit<Api.SquadInput, "leaderId"> &
-  Choice<{ leader: Agent | string }, Pick<Api.SquadInput, "leaderId">>;
+  Choice<{ /** The leader: an `Agent` resource or agent ID. */ leader: Agent | string }, Pick<Api.SquadInput, "leaderId">>;
 export const squadInput = ({ leader, leaderId, ...props }: SquadProps): Api.SquadInput & Api.SquadSettings => ({
   ...props,
   leaderId: leader === undefined ? leaderId! : id(leader),
 });
 
-type ProjectLink = Choice<{ project?: Project | string | null }, { projectId?: string | null }>;
-export type ProjectProps = Omit<Api.ProjectInput, "leadType" | "leadId"> &
-  Choice<{ lead?: Agent }, Pick<Api.ProjectInput, "leadType" | "leadId">> &
-  Choice<{ workflow?: Ref<"IssueWorkflow"> | string | null }, { workflowId?: string | null }> & {
+type ProjectLink = Choice<
+  { /** Project for created issues: a `Project` resource, project ID, or `null` to clear it. */ project?: Project | string | null },
+  { /** Project ID for created issues. `null` clears it. */ projectId?: string | null }
+>;
+export type ProjectProps = Omit<Api.ProjectInput, "leadType" | "leadId" | "memberIds"> &
+  Choice<
+    { /** Members of a private project: `WorkspaceMember` or `ProjectMember` references, or user IDs. */ members?: MemberInput[] },
+    { /** User IDs of the members of a private project. */ memberIds?: string[] }
+  > &
+  Choice<{ /** An agent that leads the project. */ lead?: Agent }, Pick<Api.ProjectInput, "leadType" | "leadId">> &
+  Choice<
+    { /** Named issue workflow: an `IssueWorkflow` resource, workflow ID, or `null` for the workspace Default. */ workflow?: Ref<"IssueWorkflow"> | string | null },
+    { /** Issue workflow ID. `null` selects the workspace Default. */ workflowId?: string | null }
+  > & {
+    /** Old status key to new status key, for issues whose status the new workflow lacks. */
     statusMapping?: Record<string, string>;
+    /** Archive the project (`true`) or restore it (`false`). */
     archived?: boolean;
+    /** Subscribe the token's user to project updates. */
     subscribed?: boolean;
   };
-export const projectInput = ({ lead, workflow, workflowId, ...props }: ProjectProps) => ({
+export const projectInput = ({ lead, workflow, workflowId, members, ...props }: ProjectProps) => ({
   ...props,
+  ...(members && { memberIds: members.map(userId) }),
   workflowId: workflow === undefined ? workflowId : workflow === null ? null : id(workflow),
   ...(lead && { leadType: "agent" as const, leadId: id(lead) }),
 });
 
-export type ProjectResourceProps = Api.ProjectAttachment & { project: Project | string };
+export type ProjectResourceProps = Api.ProjectAttachment & {
+  /** The project: a `Project` resource or project ID. Changing it replaces the attachment. */
+  project: Project | string;
+};
 export const projectResourceInput = ({ project, ...attachment }: ProjectResourceProps) => ({
   projectId: id(project), ...attachment,
 });
 
 export type AutopilotProps = Omit<Api.AutopilotInput, "projectId" | "assigneeType" | "assigneeId"> &
-  { status?: Api.AutopilotStatus } & ProjectLink &
-  Choice<{ assignee: AgentOrSquad }, Pick<Api.AutopilotInput, "assigneeType" | "assigneeId">>;
+  {
+    /**
+     * `paused` stops scheduled runs. `archived` retires the autopilot.
+     * @default "active"
+     */
+    status?: Api.AutopilotStatus;
+  } & ProjectLink &
+  Choice<
+    { /** The `Agent` or `Squad` resource that runs the autopilot. */ assignee: AgentOrSquad },
+    Pick<Api.AutopilotInput, "assigneeType" | "assigneeId">
+  >;
 export const autopilotInput = ({
   project,
   assignee,
@@ -113,8 +182,12 @@ export const autopilotInput = ({
   return { ...props, projectId, assigneeId: props.assigneeId! };
 };
 
-type StackHandoff = Omit<Api.WorkflowHandoff, "handler"> & { handler?: Api.WorkflowHandoff["handler"] | AgentOrSquad };
+type StackHandoff = Omit<Api.WorkflowHandoff, "handler"> & {
+  /** Who picks up issues in this column: an `Agent` or `Squad` resource, or a handler object. */
+  handler?: Api.WorkflowHandoff["handler"] | AgentOrSquad;
+};
 export type IssueWorkflowProps = Omit<Api.IssueWorkflowInput, "steps"> & {
+  /** Board columns in order. Supplying it replaces the column configuration. */
   steps?: (Api.WorkflowStepStatus & StackHandoff)[];
 };
 export type DefaultIssueWorkflowProps = Omit<IssueWorkflowProps, "name" | "statusMapping">;
@@ -129,35 +202,53 @@ export const workflowInput = ({ steps, ...props }: IssueWorkflowProps): Api.Issu
   ...props, steps: workflowSteps(steps),
 });
 
-export type SquadMemberProps = { squad: Squad | string; role?: string } &
-  Choice<{ agent: Agent | string }, { memberId: string }>;
+export type SquadMemberProps = {
+  /** The squad: a `Squad` resource or squad ID. Changing it replaces the membership. */
+  squad: Squad | string;
+  /**
+   * Role text shown for the member.
+   * @default ""
+   */
+  role?: string;
+} &
+  (
+    | { /** An agent member. Changing it replaces the membership. */ agent: Agent | string; member?: never; memberId?: never }
+    | ({ agent?: never } & Choice<
+        { /** A human member: a `WorkspaceMember` or `ProjectMember` reference, or user ID. Changing it replaces the membership. */ member: MemberInput },
+        { /** User ID of a human member. Changing it replaces the membership. */ memberId: string }
+      >)
+  );
 
 export const membershipKey = (props: SquadMemberProps) => ({
   squadId: id(props.squad),
   memberType: props.agent === undefined ? "member" as const : "agent" as const,
-  memberId: props.agent === undefined ? props.memberId : id(props.agent),
+  memberId: props.agent === undefined ? userId(props.member ?? props.memberId) : id(props.agent),
 });
 
 export type MembershipKey = ReturnType<typeof membershipKey>;
 
-export type LabelAssignmentInputs = { label: Ref<"Label"> | string } & (
-  | { agent: Agent | string; skill?: never; issueId?: never }
-  | { skill: Ref<"Skill"> | string; agent?: never; issueId?: never }
-  | { issueId: string; skill?: never; agent?: never }
+export type LabelAssignmentInputs = { /** The label: a `Label` resource or label ID. */ label: Ref<"Label"> | string } & (
+  | { /** Agent that carries the label. */ agent: Agent | string; skill?: never }
+  | { /** Skill that carries the label. */ skill: Ref<"Skill"> | string; agent?: never }
 );
 
 export function labelAssignmentKey(props: LabelAssignmentInputs) {
   const labelId = id(props.label);
   if (props.agent !== undefined) return { labelId, resourceType: "agent" as const, resourceId: id(props.agent) };
-  if (props.skill !== undefined) return { labelId, resourceType: "skill" as const, resourceId: id(props.skill) };
-  return { labelId, resourceType: "issue" as const, resourceId: props.issueId };
+  return { labelId, resourceType: "skill" as const, resourceId: id(props.skill) };
 }
 
 export type LabelAssignmentKey = ReturnType<typeof labelAssignmentKey>;
 
 export interface AgentSkillProps {
+  /** The agent: an `Agent` resource or agent ID. */
   agent: Agent | string;
+  /** The skill: a `Skill` resource or skill ID. */
   skill: Ref<"Skill"> | string;
+  /**
+   * Whether the attached skill is active.
+   * @default true
+   */
   enabled?: boolean;
 }
 

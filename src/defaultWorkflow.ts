@@ -1,9 +1,9 @@
 import { Effect } from "effect";
 import { api, records } from "./Api.ts";
-import { MulticaError, type makeClient } from "./Client.ts";
+import { MulticaError, type MulticaClient } from "./Client.ts";
 import { workflowSteps, type DefaultIssueWorkflowProps } from "./relationships.ts";
 
-export function defaultWorkflowLifecycle(client: ReturnType<typeof makeClient>) {
+export function defaultWorkflowLifecycle(client: MulticaClient) {
   const workflows = api(client).issueWorkflows;
   const find = () => workflows.listPage().pipe(Effect.map((rows) => rows.find((row) => row.isDefault)));
   return {

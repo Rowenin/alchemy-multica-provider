@@ -1,12 +1,12 @@
 import { Effect, Stream } from "effect";
 import { api } from "./Api.ts";
-import type { makeClient } from "./Client.ts";
+import type { MulticaClient } from "./Client.ts";
 import { lifecycle } from "./lifecycle.ts";
 import { projectInput, type ProjectProps } from "./relationships.ts";
 
 type Desired = ReturnType<typeof projectInput> & { removedMembers: string[] };
 
-export function projectLifecycle(client: ReturnType<typeof makeClient>) {
+export function projectLifecycle(client: MulticaClient) {
   const projects = api(client).projects;
   const apply = Effect.fn(function* (id: string | undefined, desired: Desired) {
     const { workflowId, statusMapping, archived, subscribed, removedMembers, ...fields } = desired;

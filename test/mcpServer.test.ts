@@ -8,7 +8,7 @@ import { mcpServerLifecycle } from "../src/mcpServer.ts";
 test("workspace MCP server create recovery, UUID binding, rename, config update and delete", async () => {
   const config = { type: "http", url: "https://docs.example/mcp", headers: { "X-Docs-Key": "fixture" } } satisfies McpServerConfig;
   let row: { id: string; workspace_id: string; name: string; transport: string } | undefined;
-  const service = mcpServerLifecycle(makeClient({ token: "test", fetch: async (url, init) => {
+  const service = mcpServerLifecycle(makeClient({ token: "test", workspaceId: "ws", fetch: async (url, init) => {
     const path = "/api/workspaces/ws/mcp-servers";
     if (init.method === "GET") {
       expect(url.pathname).toBe(path);
@@ -31,7 +31,7 @@ test("workspace MCP server create recovery, UUID binding, rename, config update 
     if (!row) return new Response(null, { status: 404 });
     row = undefined;
     return new Response(null, { status: 204 });
-  } }), "ws");
+  } }));
   const news = { name: "docs", config: McpConfig.make(config) };
   expect(await Effect.runPromise(service.read({ olds: news }))).toBeUndefined();
   await Effect.runPromise(Effect.flip(service.reconcile({ news })));

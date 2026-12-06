@@ -1,5 +1,5 @@
-import { Effect, Schema as S } from "effect";
-import { MulticaError, type makeClient } from "./Client.ts";
+import { Effect, Schedule, Schema as S } from "effect";
+import { MulticaError, type MulticaClient } from "./Client.ts";
 
 const modelRecord = S.Struct({
   id: S.NonEmptyString, provider: S.optional(S.String), label: S.optional(S.String), default: S.optional(S.Boolean),
@@ -29,17 +29,24 @@ export interface RuntimeModelSelector {
 }
 
 export const lookupRuntimeModel = (
-  client: ReturnType<typeof makeClient>,
+  client: MulticaClient,
   { runtimeId, id, provider }: RuntimeModelSelector,
 ) =>
   Effect.gen(function* () {
     const call = client.callAs(catalog);
-    let result = yield* call("InitiateListModels", { params: { runtimeId } });
-    const requestId = result.id;
-    while (result.status === "pending" || result.status === "running") {
-      yield* Effect.sleep("500 millis");
-      result = yield* call("GetModelListRequest", { params: { runtimeId, requestId } });
-    }
+    const started = yield* call("InitiateListModels", { params: { runtimeId } });
+    const requestId = started.id;
+    const settled = (status: string) => status !== "pending" && status !== "running";
+    const result = settled(started.status)
+      ? started
+      : yield* call("GetModelListRequest", { params: { runtimeId, requestId } }).pipe(
+          Effect.delay("500 millis"),
+          Effect.repeat({
+            schedule: Schedule.spaced("500 millis"),
+            until: (poll) => settled(poll.status),
+            times: 90,
+          }),
+        );
     if (result.runtimeId !== runtimeId || result.id !== requestId)
       return yield* new MulticaError({
         message: "Multica returned a catalog for a different runtime or request.",

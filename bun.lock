@@ -9,6 +9,7 @@
       },
       "devDependencies": {
         "@alchemy.run/test": "2.0.0-beta.88",
+        "@effect/platform-bun": "4.2.0",
         "@types/bun": "1.4.3",
         "alchemy": "2.0.0-beta.88",
         "effect": "4.2.0",

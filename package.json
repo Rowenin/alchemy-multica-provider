@@ -2,7 +2,12 @@
   "name": "alchemy-multica-provider",
   "version": "0.0.0",
   "description": "Multica resources for Alchemy.",
-  "keywords": ["alchemy", "effect", "multica", "infrastructure-as-code"],
+  "keywords": [
+    "alchemy",
+    "effect",
+    "multica",
+    "infrastructure-as-code"
+  ],
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -11,11 +16,14 @@
     "./*": "./src/*.ts",
     "./package.json": "./package.json"
   },
-  "files": ["src"],
+  "files": [
+    "src"
+  ],
   "scripts": {
     "vendor": "./scripts/vendor.sh",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "test:live": "bun --env-file=.env.live test test/live --timeout 180000"
   },
   "dependencies": {
     "yaml": "^2.9.1"
@@ -26,9 +34,15 @@
   },
   "devDependencies": {
     "@alchemy.run/test": "2.0.0-beta.88",
+    "@effect/platform-bun": "4.2.0",
     "@types/bun": "1.4.3",
     "alchemy": "2.0.0-beta.88",
     "effect": "4.2.0",
     "typescript": "6.0.3"
+  },
+  "alchemy": {
+    "contributes": [
+      "alchemy-multica-provider/Contributions"
+    ]
   }
 }

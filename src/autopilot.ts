@@ -3,30 +3,74 @@ import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Cron, DateTime, Effect, Option, Redacted, Schema as S } from "effect";
 import { api, autopilotTriggerRecord, records, wireFields } from "./Api.ts";
-import { MulticaError, type makeClient } from "./Client.ts";
+import { MulticaError, type MulticaClient } from "./Client.ts";
 import { instanceMarker, lifecycle } from "./lifecycle.ts";
 import type { Autopilot } from "./Providers.ts";
-import { autopilotInput, type AutopilotProps } from "./relationships.ts";
+import { autopilotInput, id, type AutopilotProps, userId, type MemberInput } from "./relationships.ts";
 
-type Client = ReturnType<typeof makeClient>;
+type Client = MulticaClient;
 type Trigger = typeof autopilotTriggerRecord.Type;
 type TriggerKey = Pick<Trigger, "id" | "autopilotId">;
 type Parent = Autopilot | string;
-const parentId = (parent: Parent) => typeof parent === "string" ? parent : parent.id as unknown as string;
+const parentId = (parent: Parent) => id(parent);
 type Scalar = string | number | boolean;
-export type WebhookCondition = { path: string; ignoreCase?: boolean } & (
+/** One condition on a webhook payload field. */
+export type WebhookCondition = {
+  /** Dot path into the JSON payload, for example `pull_request.base.ref`. */
+  path: string;
+  /**
+   * Compare strings case-insensitively.
+   * @default false
+   */
+  ignoreCase?: boolean;
+} & (
   | { op: "exists" }
   | { op: "equals" | "not_equals"; value: Scalar }
   | { op: "contains"; value: string }
   | { op: "in"; values: Scalar[] }
 );
-type AutopilotTriggerProps = { autopilot: Parent; label?: string; enabled?: boolean } & (
-  | { kind: "schedule"; cronExpression: string; timezone?: string }
-  | { kind: "webhook"; provider?: "generic" | "github"; signingSecret?: Redacted.Redacted<string> | null;
-      eventFilters?: { event: string; actions?: string[]; conditions?: WebhookCondition[] }[] }
+type AutopilotTriggerProps = {
+  /** The autopilot: an `Autopilot` resource or autopilot ID. Changing it replaces the trigger. */
+  autopilot: Parent;
+  /** Trigger label. Alchemy appends its instance marker to it. */
+  label?: string;
+  /**
+   * Whether the trigger fires.
+   * @default true
+   */
+  enabled?: boolean;
+} & (
+  | {
+      kind: "schedule";
+      /** Five-field cron expression. */
+      cronExpression: string;
+      /**
+       * IANA timezone for the schedule.
+       * @default "UTC"
+       */
+      timezone?: string;
+    }
+  | {
+      kind: "webhook";
+      provider?: "generic" | "github";
+      /** Secret Multica uses to verify webhook signatures. `null` removes it. */
+      signingSecret?: Redacted.Redacted<string> | null;
+      /** Events that fire the trigger. Unset fires on every event. */
+      eventFilters?: {
+        /** Event name, for example `pull_request`. */
+        event: string;
+        /** Event actions to match, for example `opened`. */
+        actions?: string[];
+        /** Payload conditions that must all hold. */
+        conditions?: WebhookCondition[];
+      }[];
+    }
 );
 export type ScheduleTriggerInputs = Omit<Extract<AutopilotTriggerProps, { kind: "schedule" }>, "kind">;
-export type AutopilotScheduleTriggerProps = Omit<ScheduleTriggerInputs, "cronExpression"> & { cron: Cron.Cron };
+export type AutopilotScheduleTriggerProps = Omit<ScheduleTriggerInputs, "cronExpression"> & {
+  /** An Effect `Cron` at second zero. Its timezone is used when `timezone` is unset. */
+  cron: Cron.Cron;
+};
 
 // Lower the Effect value at declaration time so Alchemy persists the same
 // serializable inputs (and resource identity) across provider versions.
@@ -47,11 +91,20 @@ export function scheduleCronFields(cron: Cron.Cron) {
 }
 
 export type AutopilotWebhookTriggerProps = Omit<Extract<AutopilotTriggerProps, { kind: "webhook" }>, "kind" | "provider"> & {
-  /** Defaults to general. "generic" is the legacy spelling. */
+  /**
+   * Webhook source. `generic` is the legacy spelling of `general`. Changing it replaces the trigger.
+   * @default "general"
+   */
   provider?: "general" | "github" | "generic";
 };
 
-export type AutopilotCollaboratorProps = { autopilot: Parent; memberId: string };
+export type AutopilotCollaboratorProps = {
+  /** The autopilot: an `Autopilot` resource or autopilot ID. */
+  autopilot: Parent;
+} & (
+  | { /** A `WorkspaceMember` or `ProjectMember` reference, or user ID. */ member: MemberInput; memberId?: never }
+  | { member?: never; /** User ID of the collaborator. */ memberId: string }
+);
 export type AutopilotCollaboratorKey = { autopilotId: string; memberId: string };
 
 export function autopilotLifecycle(client: Client) {
@@ -64,6 +117,8 @@ export function autopilotLifecycle(client: Client) {
     Effect.all([pilots.listPage(), pilots.listPage({ status: "archived" })]).pipe(Effect.map((pages) => pages.flat())));
   return {
     ...service,
+    // multica server/internal/handler/autopilot.go: DeleteAutopilot archives, so nuke skips archived rows.
+    list: () => service.list().pipe(Effect.map((rows) => rows.filter((row) => row.status !== "archived"))),
     diff: ({ news, output }: { news: Input<AutopilotProps>; output?: typeof records.autopilot.Type }) =>
       Effect.sync(() => {
         if (output && isResolved(news) && news.status && news.status !== output.status) return { action: "update" as const };
@@ -86,7 +141,7 @@ const absent = <A>(op: Effect.Effect<A, MulticaError>) =>
 
 export function collaboratorLifecycle(client: Client) {
   const detail = S.Struct({ collaborators: S.Array(S.Struct({ user_id: S.String })) });
-  const keyFor = (props: AutopilotCollaboratorProps) => ({ autopilotId: parentId(props.autopilot), memberId: props.memberId });
+  const keyFor = (props: AutopilotCollaboratorProps) => ({ autopilotId: parentId(props.autopilot), memberId: userId(props.member ?? props.memberId) });
   const lookup = (key: AutopilotCollaboratorKey) =>
     absent(client.callAs(detail)("GetAutopilot", { params: { id: key.autopilotId } })).pipe(
       Effect.map((data) => data?.collaborators.some((row) => row.user_id === key.memberId) ? key : undefined),

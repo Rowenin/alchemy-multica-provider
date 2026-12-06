@@ -1,3 +1,4 @@
+import type { ProjectMember } from "../src/index.ts";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { makeClient, type Agent, type Label, type Project, type Squad, type IssueViewQuery, type IssueView, type IssueViewProps } from "../src/index.ts";
@@ -40,7 +41,7 @@ test("recover a project view after a lost create, update with its revision, repl
   const next = { ...args, output, news: { ...news, variant: undefined, visibility: "workspace" as const } };
   const updated = await Effect.runPromise(service.reconcile(next));
   expect(updated).toMatchObject({ revision: 2, visibility: "workspace", id: output.id });
-  expect((await Effect.runPromise(Effect.flip(service.reconcile(next)))).status).toBe(409);
+  expect(await Effect.runPromise(service.reconcile(next))).toMatchObject({ revision: 2, id: output.id });
   expect(await Effect.runPromise(service.diff({ ...next, output: updated }))).toBeUndefined();
   expect(await Effect.runPromise(service.diff({ ...next, news: { name: "Personal", scope: "my", variant: "assigned" } }))).toEqual({ action: "replace" });
   await Effect.runPromise(service.delete({ output: updated }));
@@ -70,15 +71,16 @@ test("serialize saved filters using Multica's simple and advanced actor formats"
   const project = { id: "project-id" } as unknown as Project;
   const label = { id: "label-id" } as unknown as Label;
   const member = { type: "member" as const, id: "user-id" };
+  const reviewer = { userId: member.id } as unknown as ProjectMember;
   const query: IssueViewQuery = {
     projectFilters: [project], labelFilters: [label, "another-label"],
-    creatorFilters: [agent], assigneeFilters: [squad, member],
+    creatorFilters: [agent], assigneeFilters: [squad, reviewer],
     statusFilters: ["custom-review"], relationFilters: ["subscribed"], dateFilter: null,
     propertyFilters: { score: [{ op: "gte", value: "4" }] },
     advancedFilter: { type: "group", match: "all", children: [
       { type: "condition", field: "label", values: [label] },
       { type: "group", match: "any", children: [
-        { type: "condition", field: "assignee", values: [agent, squad, member, "none"] },
+        { type: "condition", field: "assignee", values: [agent, squad, reviewer, "none"] },
         { type: "condition", field: "project", values: [project] },
       ] },
     ] },

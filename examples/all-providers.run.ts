@@ -65,12 +65,12 @@ export default Alchemy.Stack(
       workflow,
     });
     const reviewerUserId = yield* Config.option(Config.String("MULTICA_DEMO_PROJECT_REVIEWER_ID"));
-    if (Option.isSome(reviewerUserId)) yield* Multica.ProjectMember("ReviewerAccess", {
-      project, userId: reviewerUserId.value,
-    });
+    const projectReviewer = Option.isSome(reviewerUserId)
+      ? yield* Multica.ProjectMember("ReviewerAccess", { project, member: reviewerUserId.value })
+      : undefined;
     const urgentView = yield* Multica.IssueView("UrgentReleaseIssues", {
       name: "Urgent release issues", scope: "project", project, visibility: "workspace",
-      query: { priorityFilters: ["urgent"], labelFilters: [label], assigneeFilters: [agent, squad] }, display: { viewMode: "list" },
+      query: { priorityFilters: ["urgent"], labelFilters: [label], assigneeFilters: projectReviewer ? [agent, squad, projectReviewer] : [agent, squad] }, display: { viewMode: "list" },
     });
     yield* Multica.IssueViewPreference("ReleaseViewBar", {
       scope: "project", project, order: [urgentView],
@@ -94,7 +94,7 @@ export default Alchemy.Stack(
     });
     const editor = yield* Config.option(Config.String("MULTICA_DEMO_EDITOR_ID"));
     if (Option.isSome(editor)) yield* Multica.AutopilotCollaborator("ReleaseEditor", {
-      autopilot, memberId: editor.value,
+      autopilot, member: editor.value,
     });
     return {
       skillId: skill.id,

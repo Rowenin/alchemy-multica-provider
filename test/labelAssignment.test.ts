@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
+import { runWithPlatform } from "./support.ts";
 import { Stack } from "alchemy";
 import { Effect } from "effect";
-import { Agent, Issue, Label, LabelAssignment, Project, Skill, api, makeClient, providers } from "../src/index.ts";
+import { Agent, Label, LabelAssignment, Project, Skill, api, makeClient, providers } from "../src/index.ts";
 import { labelAssignmentLifecycle } from "../src/labelAssignment.ts";
 
 test("manage one label per assignment across all target kinds and recover a lost attach", async () => {
   const rows = new Map([
-    ["/api/issues/i/labels", new Set(["other"])],
-    ["/api/agents/a/labels", new Set<string>()],
+    ["/api/agents/a/labels", new Set(["other"])],
     ["/api/skills/s/labels", new Set(["skill-label"])],
   ]);
   const writes: string[] = [];
@@ -34,25 +34,24 @@ test("manage one label per assignment across all target kinds and recover a lost
       return Response.json({ labels: [...labels].map((id) => ({ id })) });
     },
   }));
-  const news = { label: "issue-label", issueId: "i" };
+  const news = { label: "agent-label", agent: "a" };
   await Effect.runPromise(Effect.flip(service.reconcile({ news })));
-  const issue = await Effect.runPromise(service.reconcile({ news }));
-  expect(await Effect.runPromise(service.read({ olds: news }))).toEqual(issue);
-  const agentNews = { label: "agent-label", agent: "a" };
+  const agent = await Effect.runPromise(service.reconcile({ news }));
+  expect(await Effect.runPromise(service.read({ olds: news }))).toEqual(agent);
+  const skillNews = { label: "skill-label", skill: "s" };
   denied = true;
-  const error = await Effect.runPromise(Effect.flip(service.reconcile({ news: agentNews, output: issue })));
+  const error = await Effect.runPromise(Effect.flip(service.reconcile({ news: skillNews, output: agent })));
   expect(error.status).toBe(403);
   denied = false;
-  const agent = await Effect.runPromise(service.reconcile({ news: agentNews, output: issue }));
-  const skill = await Effect.runPromise(service.reconcile({ news: { label: "skill-label", skill: "s" }, output: agent }));
+  const skill = await Effect.runPromise(service.reconcile({ news: skillNews, output: agent }));
   await Effect.runPromise(service.delete({ output: skill }));
   await Effect.runPromise(service.delete({ output: skill }));
   expect(writes).toEqual([
-    "POST /api/issues/i/labels", "POST /api/agents/a/labels",
-    "DELETE /api/issues/i/labels/issue-label", "DELETE /api/agents/a/labels/agent-label",
+    "POST /api/agents/a/labels",
+    "DELETE /api/agents/a/labels/agent-label",
     "DELETE /api/skills/s/labels/skill-label", "DELETE /api/skills/s/labels/skill-label",
   ]);
-  expect([...rows.get("/api/issues/i/labels")!]).toEqual(["other"]);
+  expect([...rows.get("/api/agents/a/labels")!]).toEqual(["other"]);
 });
 
 test("create an issue with labels and read the workspace label usage count", async () => {
@@ -69,20 +68,17 @@ test("create an issue with labels and read the workspace label usage count", asy
 });
 
 test("one resource prop accepts managed and lookup targets and preserves assignment identity", async () => {
-  await Effect.runPromise(Effect.gen(function* () {
+  await runWithPlatform(Effect.gen(function* () {
     const label = Label.lookup({ id: "label" });
     const agent = yield* Agent("Agent", { name: "Reviewer", runtimeId: "runtime" });
     const skill = Skill.lookup({ id: "skill" });
-    const issue = Issue.lookup({ id: "issue" });
     const a = yield* LabelAssignment("AgentLabel", { label, resource: agent });
     const b = yield* LabelAssignment("SkillLabel", { label, resource: skill });
-    const c = yield* LabelAssignment("IssueLabel", { label, resource: issue });
     expect(a.Type).toBe("Multica.LabelAssignment");
     expect(a.LogicalId).toBe("AgentLabel");
     expect(a.Props.agent).toBe(agent);
     expect(b.Props.skill).toBe(skill);
-    expect(c.Props.issueId).toBeDefined();
-    expect(c.Props.label).toBe(label);
+    expect(a.Props.label).toBe(label);
     expect(() => LabelAssignment("Invalid", {
       label,
       // @ts-expect-error Multica has no project-label assignment endpoint.

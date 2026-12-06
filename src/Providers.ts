@@ -1,3 +1,4 @@
+import { systemWakeupLifecycle, type SystemWakeupProps, type SystemWakeupAttributes } from "./systemWakeup.ts";
 import { issueViewLifecycle, issueViewPreferenceLifecycle, type IssueViewProps, type IssueViewPreferenceProps } from "./issueView.ts";
 import { mcpServerLifecycle, type McpServerProps } from "./mcpServer.ts";
 import { lookupRuntimeModel, type RuntimeModelSelector, type RuntimeModelAttributes } from "./runtimeModel.ts";
@@ -27,12 +28,15 @@ import {
   Client,
   MulticaError,
   clientLayer,
-  resolveWorkspace,
   type ClientOptions,
 } from "./Client.ts";
+import { MulticaAuth } from "./AuthProvider.ts";
+import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
+import { ProfileStoreLive } from "alchemy/Auth/Profile";
 import { lifecycle, mapInputs } from "./lifecycle.ts";
 import { defaultWorkflowLifecycle } from "./defaultWorkflow.ts";
 import { runtimeProfileLifecycle, runtimeSettingsLifecycle, type RuntimeSettingsProps } from "./runtimeSettings.ts";
+import { lookupWorkspaceMember, type WorkspaceMemberSelector } from "./workspaceMember.ts";
 import { projectMemberLifecycle, type ProjectMemberKey, type ProjectMemberProps } from "./projectMember.ts";
 import { projectLifecycle } from "./project.ts";
 import { labelAssignmentLifecycle } from "./labelAssignment.ts";
@@ -63,6 +67,36 @@ type Managed<
 >;
 
 export type Label = Managed<"Label", LabelProps, "label">;
+/**
+ * A workspace label for issues, agents, or skills.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * label's `description` to find it again after a lost create response.
+ * Destroying the resource deletes the label.
+ *
+ * :::caution
+ * Changing `resourceType` replaces the label.
+ * :::
+ *
+ * ### Creating a Label
+ * **Example:** Issue label
+ * ```typescript
+ * const bug = yield* Multica.Label("Bug", { name: "bug", color: "#d73a4a" });
+ * ```
+ *
+ * **Example:** Agent label
+ * ```typescript
+ * const release = yield* Multica.Label("ReleaseAgents", {
+ *   resourceType: "agent",
+ *   name: "release",
+ *   color: "#3478b9",
+ *   description: "Agents that cut releases",
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const Label = Resource<Label>("Multica.Label");
 export const LabelProvider = () =>
   Provider.effect(
@@ -96,23 +130,43 @@ export const LabelProvider = () =>
     }),
   );
 
-export type Issue = Resource<
-  "Multica.Issue", never, typeof records.issue.Type, never, Providers, { id: string }
+export type WorkspaceMember = Resource<
+  "Multica.WorkspaceMember", never, typeof records.workspaceMember.Type, never, Providers, WorkspaceMemberSelector
 >;
-const issueReference = Resource<Issue>("Multica.Issue");
-export const Issue = { lookup: issueReference.lookup };
-const IssueLookupProvider = () => Provider.effect(issueReference, Client.use((client) => {
-  const readOnly = () => Effect.fail(new MulticaError({ message: "Use Issue.lookup to reference an existing issue." }));
+const workspaceMemberReference = Resource<WorkspaceMember>("Multica.WorkspaceMember");
+/**
+ * A member of the Multica workspace, found by email, membership ID, or display name.
+ * `WorkspaceMember` is lookup-only: Alchemy never creates, changes, or removes members.
+ *
+ * ### Referencing a member
+ * **Example:** Add a member to a private project
+ * ```typescript
+ * const reviewer = Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" });
+ * const project = yield* Multica.Project("Launch", {
+ *   title: "Launch",
+ *   visibility: "private",
+ *   members: [reviewer],
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
+export const WorkspaceMember = { lookup: workspaceMemberReference.lookup };
+const WorkspaceMemberProvider = () => Provider.effect(workspaceMemberReference, Client.use((client) => {
+  const readOnly = () => Effect.fail(new MulticaError({ message: "Use WorkspaceMember.lookup to reference an existing workspace member." }));
   return Effect.succeed({
-    lookup: ({ id }: { id: string }) => api(client).issues.get(id).pipe(
-      Effect.catchIf((error) => error.status === 404, () => Effect.undefined),
-    ),
-    reconcile: readOnly,
-    delete: readOnly,
+    lookup: (selector: WorkspaceMemberSelector) => lookupWorkspaceMember(client, selector),
+    reconcile: readOnly, delete: readOnly,
   });
 }));
 
-export type LabelAssignmentProps = { label: Label; resource: Agent | Skill | Issue };
+export type LabelAssignmentProps = {
+  /** The label. Its `resourceType` must match the target. */
+  label: Label;
+  /** The agent or skill that carries the label. */
+  resource: Agent | Skill;
+};
 
 export type LabelAssignment = Resource<
   "Multica.LabelAssignment", LabelAssignmentInputs, LabelAssignmentKey, never, Providers, LabelAssignmentKey
@@ -121,12 +175,45 @@ const assignmentResource = Resource<LabelAssignment>("Multica.LabelAssignment");
 
 // Capture the target kind while Alchemy still exposes the reference's static Type.
 // Keep the stored inputs compatible with already-deployed assignments.
+/**
+ * Attaches one label to one agent or skill. The label's `resourceType` must match
+ * the target.
+ *
+ * Declaring an assignment that already exists adopts it. Changing `label` or
+ * `resource` attaches the new pair and detaches the old one. Destroying the
+ * resource detaches the label; the label and the target stay.
+ *
+ * ### Labeling agents and skills
+ * **Example:** Label an agent and a skill
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const coordinator = yield* Multica.Agent("Coordinator", { name: "Coordinator", runtime });
+ * const checklist = yield* Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
+ * const agentLabel = yield* Multica.Label("ReleaseAgents", {
+ *   resourceType: "agent", name: "release", color: "#3478b9",
+ * });
+ * const skillLabel = yield* Multica.Label("ReleaseSkills", {
+ *   resourceType: "skill", name: "release", color: "#3478b9",
+ * });
+ * yield* Multica.LabelAssignment("CoordinatorLabel", { label: agentLabel, resource: coordinator });
+ * yield* Multica.LabelAssignment("ChecklistLabel", { label: skillLabel, resource: checklist });
+ * ```
+ *
+ * **Example:** Label an existing agent
+ * ```typescript
+ * const label = Multica.Label.lookup({ id: "3ea188f6-9202-4728-90a6-8e3266b757c6" });
+ * const agent = Multica.Agent.lookup({ id: "375daae6-56fd-498e-b700-6e2f7dd3013f" });
+ * yield* Multica.LabelAssignment("ExistingAgentLabel", { label, resource: agent });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export function LabelAssignment(id: string, { label, resource }: LabelAssignmentProps) {
   switch (resource.Type) {
     case "Multica.Agent": return assignmentResource(id, { label, agent: resource });
     case "Multica.Skill": return assignmentResource(id, { label, skill: resource });
-    case "Multica.Issue": return assignmentResource(id, { label, issueId: resource.id });
-    default: throw new TypeError("A label can be assigned to a Multica agent, skill, or issue.");
+    default: throw new TypeError("A label can be assigned to a Multica agent or skill.");
   }
 }
 LabelAssignment.lookup = assignmentResource.lookup;
@@ -136,16 +223,118 @@ export const LabelAssignmentProvider = () =>
   Provider.effect(assignmentResource, Client.use((client) => Effect.succeed(labelAssignmentLifecycle(client))));
 
 export type Project = Managed<"Project", ProjectProps, "project">;
+/**
+ * A Multica project: a container for issues with its own status, lead, members,
+ * issue workflow, and attached repositories.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * project's `description` to find it again after a lost create response.
+ * Destroying the resource deletes the project.
+ *
+ * ### Creating a Project
+ * **Example:** Minimal project
+ * ```typescript
+ * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * ```
+ *
+ * **Example:** Planned work with dates and priority
+ * ```typescript
+ * const project = yield* Multica.Project("Launch", {
+ *   title: "Launch",
+ *   description: "Public launch",
+ *   status: "in_progress",
+ *   priority: "high",
+ *   startDate: "2027-01-04",
+ *   dueDate: "2027-02-26",
+ * });
+ * ```
+ *
+ * ### Private projects and members
+ * `visibility: "private"` limits the project to its members. Members removed from
+ * the list are removed from the project on the next deploy.
+ *
+ * **Example:** Private project with members
+ * ```typescript
+ * const reviewer = Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" });
+ * const project = yield* Multica.Project("Security", {
+ *   title: "Security review",
+ *   visibility: "private",
+ *   members: [reviewer],
+ * });
+ * ```
+ *
+ * ### Leads
+ * **Example:** An agent leads the project
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const planner = yield* Multica.Agent("Planner", { name: "Planner", runtime });
+ * const project = yield* Multica.Project("Roadmap", { title: "Roadmap", lead: planner });
+ * ```
+ *
+ * ### Issue workflows
+ * `workflow` switches the project to a named workflow. Removing it switches back
+ * to the workspace Default. Use `statusMapping` when the new workflow lacks a
+ * status that existing issues use.
+ *
+ * **Example:** Project on a named workflow
+ * ```typescript
+ * const workflow = yield* Multica.IssueWorkflow("Review", {
+ *   name: "Review",
+ *   steps: [{ statusKey: "todo" }, { statusKey: "in_progress" }, { statusKey: "done" }],
+ * });
+ * const project = yield* Multica.Project("Roadmap", {
+ *   title: "Roadmap",
+ *   workflow,
+ *   statusMapping: { in_review: "in_progress" },
+ * });
+ * ```
+ *
+ * ### Archiving
+ * **Example:** Archive a project without deleting it
+ * ```typescript
+ * const project = yield* Multica.Project("Legacy", { title: "Legacy", archived: true });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const Project = Resource<Project>("Multica.Project");
 export const ProjectProvider = () =>
   Provider.effect(
     Project,
-    Client.use((client) => Effect.succeed(projectLifecycle(client))),
+    Client.use((client) =>
+      Effect.succeed({
+        ...projectLifecycle(client),
+        // multica server/internal/handler/issue_workflow.go: DeleteIssueWorkflow returns 409 while a project uses it.
+        nuke: { dependsOn: ["Multica.IssueWorkflow"] },
+      }),
+    ),
   );
 
 export type ProjectMember = Resource<
   "Multica.ProjectMember", ProjectMemberProps, typeof projectMemberRecord.Type, never, Providers, ProjectMemberKey
 >;
+/**
+ * One member of a private Multica project. Use it to manage a membership apart
+ * from the project's `members` list.
+ *
+ * :::caution
+ * Changing `project` or the member replaces the membership.
+ * :::
+ *
+ * Destroying the resource removes the member from the project.
+ *
+ * ### Adding a member
+ * **Example:** Add a workspace member to a project
+ * ```typescript
+ * const project = yield* Multica.Project("Security", { title: "Security review", visibility: "private" });
+ * const reviewer = Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" });
+ * yield* Multica.ProjectMember("Reviewer", { project, member: reviewer });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const ProjectMember = Resource<ProjectMember>("Multica.ProjectMember");
 export const ProjectMemberProvider = () =>
   Provider.effect(ProjectMember, Client.use((client) => Effect.succeed(projectMemberLifecycle(client))));
@@ -154,12 +343,63 @@ export type ProjectResource = Resource<
   "Multica.ProjectResource", ProjectResourceProps, typeof projectResourceRecord.Type,
   never, Providers, { projectId: string; id: string }
 >;
+/**
+ * A repository or local directory attached to a Multica project. Agents working on
+ * the project's issues check out these resources.
+ *
+ * `ProjectRepository` and `ProjectDirectory` are shorthands that create this
+ * resource. Alchemy finds an attachment by its repository or directory, so it
+ * carries no ownership marker.
+ *
+ * :::caution
+ * Changing `project` or `resourceType` replaces the attachment.
+ * :::
+ *
+ * Destroying the resource detaches it from the project.
+ *
+ * ### Attaching a resource
+ * **Example:** Attach a repository
+ * ```typescript
+ * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * yield* Multica.ProjectResource("AppRepo", {
+ *   project,
+ *   resourceType: "github_repo",
+ *   resourceRef: { url: "https://github.com/acme/app", ref: "main" },
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const ProjectResource = Resource<ProjectResource>("Multica.ProjectResource");
 type AttachmentOptions = Pick<ProjectResourceProps, "project" | "label" | "position">;
 type AttachmentRef<Kind extends ProjectResourceProps["resourceType"]> =
   Extract<ProjectResourceProps, { resourceType: Kind }>["resourceRef"];
 
 export type ProjectRepositoryProps = AttachmentOptions & AttachmentRef<"github_repo">;
+/**
+ * Attaches a GitHub repository to a project. It creates a `ProjectResource` with
+ * `resourceType: "github_repo"`.
+ *
+ * :::caution
+ * Changing `project` replaces the attachment.
+ * :::
+ *
+ * ### Attaching a repository
+ * **Example:** Repository on a branch
+ * ```typescript
+ * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * yield* Multica.ProjectRepository("AppRepo", {
+ *   project,
+ *   url: "https://github.com/acme/app",
+ *   ref: "main",
+ *   label: "App",
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export function ProjectRepository(
   id: string,
   { project, label, position, ...resourceRef }: PropsInput<ProjectRepositoryProps>,
@@ -169,6 +409,31 @@ export function ProjectRepository(
 
 export type ProjectDirectoryProps = AttachmentOptions &
   Omit<AttachmentRef<"local_directory">, "label"> & { refLabel?: string };
+/**
+ * Attaches a directory on a daemon's machine to a project. It creates a
+ * `ProjectResource` with `resourceType: "local_directory"`. `refLabel` sets the
+ * directory's own label; `label` sets the attachment's.
+ *
+ * :::caution
+ * Changing `project` replaces the attachment.
+ * :::
+ *
+ * ### Attaching a directory
+ * **Example:** Directory run in a worktree
+ * ```typescript
+ * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * yield* Multica.ProjectDirectory("Checkout", {
+ *   project,
+ *   daemonId: "01a1c758-8118-7059-a0ac-312f78a68983",
+ *   localPath: "/Users/dev/src/app",
+ *   executionMode: "worktree",
+ *   refLabel: "app checkout",
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export function ProjectDirectory(
   id: string,
   { project, label, position, refLabel, ...directory }: PropsInput<ProjectDirectoryProps>,
@@ -181,6 +446,76 @@ export const ProjectResourceProvider = () =>
   Provider.effect(ProjectResource, Client.use((client) => Effect.succeed(attachmentLifecycle(client))));
 
 export type Skill = Managed<"Skill", SkillResourceProps, "skill">;
+/**
+ * A workspace skill: a `SKILL.md` plus supporting files that agents load on demand.
+ * Content can be inline text, frontmatter plus a body, a local folder, or a remote
+ * source that Multica imports.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * skill's `description`. Remote sources also carry the instance ID in
+ * `config.alchemy_instance_id`, because a refresh rewrites the description.
+ * Destroying the resource deletes the skill.
+ *
+ * ### Inline content
+ * **Example:** `SKILL.md` text
+ * ```typescript
+ * const checklist = yield* Multica.Skill("Checklist", {
+ *   name: "release-checklist",
+ *   description: "Steps to cut a release",
+ *   content: "# Release checklist\n\n1. Update the changelog.\n2. Tag the release.",
+ * });
+ * ```
+ *
+ * **Example:** Frontmatter, body, and supporting files
+ * ```typescript
+ * const review = yield* Multica.Skill("Review", {
+ *   name: "code-review",
+ *   content: Multica.Skill.Inline({
+ *     frontmatter: { name: "code-review", description: "Review a pull request" },
+ *     body: "Read the diff, then run the checklist in checklist.md.",
+ *     files: { "checklist.md": "- Tests pass\n- Docs updated" },
+ *   }),
+ * });
+ * ```
+ *
+ * ### Local folder
+ * `Skill.Folder` reads `SKILL.md` and every other non-hidden text file in the
+ * directory when the stack is evaluated.
+ *
+ * **Example:** Skill from a folder
+ * ```typescript
+ * const deploy = yield* Multica.Skill("Deploy", {
+ *   name: "deploy",
+ *   content: Multica.Skill.Folder("./skills/deploy"),
+ * });
+ * ```
+ *
+ * ### Remote sources
+ * Remote sources are imported on create and refreshed on every deploy.
+ *
+ * **Example:** Skill from GitHub
+ * ```typescript
+ * const browser = yield* Multica.Skill("Browser", {
+ *   name: "agent-browser",
+ *   content: Multica.Skill.GitHub("https://github.com/acme/skills/tree/main/agent-browser"),
+ * });
+ * ```
+ *
+ * **Example:** Skill from skills.sh or ClawHub
+ * ```typescript
+ * const fromSkillsSh = yield* Multica.Skill("Docs", {
+ *   name: "docs",
+ *   content: Multica.Skill.SkillSh("https://skills.sh/acme/docs"),
+ * });
+ * const fromClawHub = yield* Multica.Skill("Search", {
+ *   name: "search",
+ *   content: Multica.Skill.ClawHub("https://clawhub.ai/acme/search"),
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const Skill = Resource<Skill>("Multica.Skill")(skillContent);
 export const SkillProvider = () =>
   Provider.effect(
@@ -191,19 +526,179 @@ export const SkillProvider = () =>
 export type AgentSkill = Resource<
   "Multica.AgentSkill", AgentSkillProps, AgentSkillKey & { enabled: boolean }, never, Providers, AgentSkillKey
 >;
+/**
+ * Attaches one skill to one agent. Use it instead of the agent's `skills` list
+ * when skills come from separate stacks or should be toggled one at a time.
+ *
+ * Changing `agent` or `skill` attaches the new pair and detaches the old one.
+ * Destroying the resource detaches the skill; the skill stays.
+ *
+ * ### Attaching a skill
+ * **Example:** Attach a skill, turned off
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const agent = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime });
+ * const skill = yield* Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
+ * yield* Multica.AgentSkill("ReviewerChecklist", { agent, skill, enabled: false });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const AgentSkill = Resource<AgentSkill>("Multica.AgentSkill");
 export const AgentSkillProvider = () =>
   Provider.effect(AgentSkill, Client.use((client) => Effect.succeed(agentSkillLifecycle(client))));
 
 export type Agent = Managed<"Agent", AgentProps, "agent">;
+/**
+ * A Multica agent: an AI worker that runs on a runtime, takes issues, and follows
+ * its instructions, skills, and MCP servers.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * agent's `description`. Destroying the resource archives the agent; Multica keeps
+ * its history.
+ *
+ * ### Creating an Agent
+ * **Example:** Agent on a named runtime
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const reviewer = yield* Multica.Agent("Reviewer", {
+ *   name: "Reviewer",
+ *   runtime,
+ *   instructions: "Review pull requests and leave actionable comments.",
+ * });
+ * ```
+ *
+ * **Example:** Workspace-visible agent with a concurrency limit
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ provider: "claude" });
+ * const triage = yield* Multica.Agent("Triage", {
+ *   name: "Triage",
+ *   runtime,
+ *   visibility: "workspace",
+ *   maxConcurrentTasks: 2,
+ * });
+ * ```
+ *
+ * ### Choosing a model
+ * `RuntimeModel.lookup` checks that the runtime offers the model at plan time.
+ *
+ * **Example:** Runtime and model together
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const model = Multica.RuntimeModel.lookup({ runtime, id: "claude-opus-5-5" });
+ * const planner = yield* Multica.Agent("Planner", {
+ *   name: "Planner",
+ *   runtime: model,
+ *   thinkingLevel: "high",
+ * });
+ * ```
+ *
+ * ### Skills and MCP servers
+ * `skills` replaces the agent's skill list. `mcpServers` attaches workspace MCP
+ * servers and detaches servers removed from the list.
+ *
+ * **Example:** Agent with skills and an MCP server
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const checklist = yield* Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
+ * const docs = yield* Multica.McpServer("Docs", {
+ *   name: "docs",
+ *   config: Redacted.make({ type: "http", url: "https://mcp.example.com/docs" }),
+ * });
+ * const writer = yield* Multica.Agent("Writer", {
+ *   name: "Writer",
+ *   runtime,
+ *   skills: [checklist],
+ *   mcpServers: [{ server: docs }],
+ * });
+ * ```
+ *
+ * ### Environment and apps
+ * `customEnv` values are sent as secrets. `apps` connects Composio toolkits.
+ *
+ * **Example:** Environment variables and a GitHub toolkit
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const releaser = yield* Multica.Agent("Releaser", {
+ *   name: "Releaser",
+ *   runtime,
+ *   customEnv: { NPM_TOKEN: Redacted.make("npm-token-value") },
+ *   apps: [{ toolkitSlug: "github", accountScope: "team", level: "confirm_writes" }],
+ * });
+ * ```
+ *
+ * ### Archiving
+ * **Example:** Archive an agent and keep it in the stack
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const retired = yield* Multica.Agent("Retired", { name: "Retired", runtime, archived: true });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const Agent = Resource<Agent>("Multica.Agent");
 export const AgentProvider = () =>
   Provider.effect(
     Agent,
-    Client.use((client) => Effect.succeed(agentLifecycle(client))),
+    Client.use((client) =>
+      Effect.succeed({
+        ...agentLifecycle(client),
+        // multica server/internal/handler/runtime_profile.go: profile delete returns 409 while an active agent uses it.
+        nuke: { dependsOn: ["Multica.RuntimeProfile"] },
+      }),
+    ),
   );
 
 export type Squad = Managed<"Squad", SquadProps, "squad">;
+/**
+ * A Multica squad: a team of agents and members with a leader agent. Assign
+ * issues or autopilots to the squad instead of to one agent.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * squad's `description`. Destroying the resource archives the squad.
+ *
+ * ### Creating a Squad
+ * **Example:** Squad led by an agent
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
+ * const squad = yield* Multica.Squad("Core", {
+ *   name: "Core",
+ *   leader: lead,
+ *   instructions: "Plan work into small slices and review each one.",
+ * });
+ * ```
+ *
+ * ### Adding members
+ * Add members with `SquadMember`.
+ *
+ * **Example:** Squad with an agent member and a human member
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
+ * const builder = yield* Multica.Agent("Builder", { name: "Builder", runtime });
+ * const squad = yield* Multica.Squad("Core", { name: "Core", leader: lead });
+ * yield* Multica.SquadMember("CoreBuilder", { squad, agent: builder, role: "builds slices" });
+ * yield* Multica.SquadMember("CoreReviewer", {
+ *   squad,
+ *   member: Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" }),
+ *   role: "approves releases",
+ * });
+ * ```
+ *
+ * ### Handoff mode
+ * **Example:** Members hand off to each other directly
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
+ * const squad = yield* Multica.Squad("Pairs", { name: "Pairs", leader: lead, handoffMode: "direct" });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const Squad = Resource<Squad>("Multica.Squad");
 export const SquadProvider = () =>
   Provider.effect(
@@ -214,11 +709,110 @@ export const SquadProvider = () =>
 export type SquadMember = Resource<
   "Multica.SquadMember", SquadMemberProps, typeof squadMemberRecord.Type, never, Providers, MembershipKey
 >;
+/**
+ * One agent or human member of a squad.
+ *
+ * :::caution
+ * Changing `squad`, `agent`, `member`, or `memberId` replaces the membership.
+ * Changing `role` updates it in place.
+ * :::
+ *
+ * Destroying the resource removes the member. Removing the squad's leader is
+ * skipped, since Multica keeps the leader as a member.
+ *
+ * ### Adding a member
+ * **Example:** Agent member with a role
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
+ * const builder = yield* Multica.Agent("Builder", { name: "Builder", runtime });
+ * const squad = yield* Multica.Squad("Core", { name: "Core", leader: lead });
+ * yield* Multica.SquadMember("CoreBuilder", { squad, agent: builder, role: "builds slices" });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const SquadMember = Resource<SquadMember>("Multica.SquadMember");
 export const SquadMemberProvider = () =>
   Provider.effect(SquadMember, Client.use((client) => Effect.succeed(memberLifecycle(client))));
 
 export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
+/**
+ * A Multica autopilot: recurring or event-driven work assigned to an agent or a
+ * squad. Each run either files an issue (`create_issue`) or runs without one
+ * (`run_only`). Add `AutopilotScheduleTrigger` or `AutopilotWebhookTrigger` to start runs.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * autopilot's `description`. Destroying the resource deletes the autopilot and
+ * its triggers.
+ *
+ * ### Creating an Autopilot
+ * **Example:** Weekly triage assigned to an agent
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const triage = yield* Multica.Agent("Triage", { name: "Triage", runtime });
+ * const autopilot = yield* Multica.Autopilot("WeeklyTriage", {
+ *   title: "Weekly triage",
+ *   description: "Label and prioritize every new issue.",
+ *   assignee: triage,
+ *   executionMode: "run_only",
+ * });
+ * ```
+ *
+ * ### Filing issues in a project
+ * **Example:** One issue per run, assigned to a squad
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const lead = yield* Multica.Agent("Lead", { name: "Lead", runtime });
+ * const squad = yield* Multica.Squad("Core", { name: "Core", leader: lead });
+ * const project = yield* Multica.Project("Maintenance", { title: "Maintenance" });
+ * const autopilot = yield* Multica.Autopilot("DependencyBumps", {
+ *   title: "Dependency bumps",
+ *   assignee: squad,
+ *   project,
+ *   executionMode: "create_issue",
+ *   issueTitleTemplate: "Dependency bumps for {{date}}",
+ * });
+ * ```
+ *
+ * ### Schedules and webhooks
+ * **Example:** Run every weekday morning and on new pull requests
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const reviewer = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime });
+ * const autopilot = yield* Multica.Autopilot("Review", {
+ *   title: "Review",
+ *   assignee: reviewer,
+ *   executionMode: "run_only",
+ * });
+ * yield* Multica.AutopilotScheduleTrigger("Weekdays", {
+ *   autopilot,
+ *   cron: Cron.parseUnsafe("0 9 * * 1-5", "America/New_York"),
+ * });
+ * yield* Multica.AutopilotWebhookTrigger("PullRequests", {
+ *   autopilot,
+ *   provider: "github",
+ *   eventFilters: [{ event: "pull_request", actions: ["opened"] }],
+ * });
+ * ```
+ *
+ * ### Pausing
+ * **Example:** Pause runs without removing the autopilot
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const triage = yield* Multica.Agent("Triage", { name: "Triage", runtime });
+ * const autopilot = yield* Multica.Autopilot("WeeklyTriage", {
+ *   title: "Weekly triage",
+ *   assignee: triage,
+ *   executionMode: "run_only",
+ *   status: "paused",
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const Autopilot = Resource<Autopilot>("Multica.Autopilot");
 export const AutopilotProvider = () =>
   Provider.effect(
@@ -231,6 +825,35 @@ export type AutopilotScheduleTrigger = Resource<
   { autopilotId: string; id: string }
 >;
 const scheduleTriggerResource = Resource<AutopilotScheduleTrigger>("Multica.AutopilotScheduleTrigger");
+/**
+ * A cron schedule that starts an autopilot run. Pass an Effect `Cron` at second
+ * zero; Alchemy stores it as Multica's five-field cron and timezone.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * trigger's `label`. Destroying the resource deletes the trigger.
+ *
+ * :::caution
+ * Changing `autopilot` replaces the trigger.
+ * :::
+ *
+ * ### Scheduling runs
+ * **Example:** Weekdays at 09:00 New York time
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const triage = yield* Multica.Agent("Triage", { name: "Triage", runtime });
+ * const autopilot = yield* Multica.Autopilot("Triage", {
+ *   title: "Triage", assignee: triage, executionMode: "run_only",
+ * });
+ * yield* Multica.AutopilotScheduleTrigger("Weekdays", {
+ *   autopilot,
+ *   label: "weekday mornings",
+ *   cron: Cron.parseUnsafe("0 9 * * 1-5", "America/New_York"),
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export function AutopilotScheduleTrigger(
   id: string,
   { cron, timezone, ...props }: PropsInput<Omit<AutopilotScheduleTriggerProps, "cron">> & Pick<AutopilotScheduleTriggerProps, "cron">,
@@ -248,6 +871,41 @@ export type AutopilotWebhookTrigger = Resource<
   "Multica.AutopilotWebhookTrigger", AutopilotWebhookTriggerProps, typeof autopilotTriggerRecord.Type, never, Providers,
   { autopilotId: string; id: string }
 >;
+/**
+ * A webhook endpoint that starts an autopilot run. Read the endpoint from the
+ * `webhookUrl` attribute and register it with the sender.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * trigger's `label`. Destroying the resource deletes the trigger and its URL.
+ *
+ * :::caution
+ * Changing `autopilot` or `provider` replaces the trigger, which gives it a new URL.
+ * :::
+ *
+ * ### Receiving webhooks
+ * **Example:** GitHub pull requests into `main`, verified with a secret
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const reviewer = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime });
+ * const autopilot = yield* Multica.Autopilot("Review", {
+ *   title: "Review", assignee: reviewer, executionMode: "run_only",
+ * });
+ * const trigger = yield* Multica.AutopilotWebhookTrigger("PullRequests", {
+ *   autopilot,
+ *   provider: "github",
+ *   signingSecret: Redacted.make("webhook-secret"),
+ *   eventFilters: [{
+ *     event: "pull_request",
+ *     actions: ["opened", "synchronize"],
+ *     conditions: [{ path: "pull_request.base.ref", op: "equals", value: "main" }],
+ *   }],
+ * });
+ * return { webhookUrl: trigger.webhookUrl };
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const AutopilotWebhookTrigger = Resource<AutopilotWebhookTrigger>("Multica.AutopilotWebhookTrigger");
 export const AutopilotWebhookTriggerProvider = () =>
   Provider.effect(AutopilotWebhookTrigger, Client.use((client) => Effect.succeed(webhookTriggerLifecycle(client))));
@@ -255,22 +913,171 @@ export const AutopilotWebhookTriggerProvider = () =>
 export type AutopilotCollaborator = Resource<
   "Multica.AutopilotCollaborator", AutopilotCollaboratorProps, AutopilotCollaboratorKey, never, Providers, AutopilotCollaboratorKey
 >;
+/**
+ * A workspace member who may edit an autopilot. Changing the autopilot or member
+ * adds the new collaborator and removes the old one. Destroying the resource
+ * removes the collaborator.
+ *
+ * ### Adding a collaborator
+ * **Example:** Let a member edit an autopilot
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const triage = yield* Multica.Agent("Triage", { name: "Triage", runtime });
+ * const autopilot = yield* Multica.Autopilot("Triage", {
+ *   title: "Triage", assignee: triage, executionMode: "run_only",
+ * });
+ * yield* Multica.AutopilotCollaborator("Owner", {
+ *   autopilot,
+ *   member: Multica.WorkspaceMember.lookup({ email: "owner@example.com" }),
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const AutopilotCollaborator = Resource<AutopilotCollaborator>("Multica.AutopilotCollaborator");
 export const AutopilotCollaboratorProvider = () =>
   Provider.effect(AutopilotCollaborator, Client.use((client) => Effect.succeed(collaboratorLifecycle(client))));
 
 export type IssueView = Managed<"IssueView", IssueViewProps, "issueView">;
+/**
+ * A saved issue view: a named filter, grouping, and sort shown as a tab in the
+ * workspace, a project, or "My issues".
+ *
+ * View names are not unique, so Alchemy stores an `alchemy:instance` key in the
+ * view's `display` document to find it again after a lost create response.
+ * Destroying the resource deletes the view.
+ *
+ * :::caution
+ * Changing `scope` or `project` replaces the view.
+ * :::
+ *
+ * ### Creating a view
+ * **Example:** Workspace board of open bugs
+ * ```typescript
+ * const bug = yield* Multica.Label("Bug", { name: "bug", color: "#d73a4a" });
+ * const bugs = yield* Multica.IssueView("OpenBugs", {
+ *   name: "Open bugs",
+ *   visibility: "workspace",
+ *   query: { labelFilters: [bug], statusFilters: ["todo", "in_progress", "in_review"] },
+ *   display: { viewMode: "board" },
+ * });
+ * ```
+ *
+ * **Example:** View in a project
+ * ```typescript
+ * const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ * const view = yield* Multica.IssueView("RoadmapTable", {
+ *   name: "Everything",
+ *   scope: "project",
+ *   project,
+ *   display: { viewMode: "table" },
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const IssueView = Resource<IssueView>("Multica.IssueView");
 export const IssueViewProvider = () => Provider.effect(IssueView, Client.use((client) =>
   Effect.succeed(issueViewLifecycle(client))));
 
 export type IssueViewPreference = Resource<"Multica.IssueViewPreference", IssueViewPreferenceProps,
   typeof records.issueViewPreference.Type, never, Providers>;
+/**
+ * The tab order and hidden tabs of one view bar, for the member who owns the
+ * token. Preferences are per member, so destroying the resource only stops
+ * Alchemy managing it; the preference stays.
+ *
+ * :::caution
+ * Changing `scope` or `project` replaces the preference.
+ * :::
+ *
+ * ### Ordering tabs
+ * **Example:** Put a saved view first in the workspace bar
+ * ```typescript
+ * const triage = yield* Multica.IssueView("Triage", { name: "Triage", visibility: "workspace" });
+ * yield* Multica.IssueViewPreference("WorkspaceTabs", {
+ *   order: [triage],
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const IssueViewPreference = Resource<IssueViewPreference>("Multica.IssueViewPreference");
 export const IssueViewPreferenceProvider = () => Provider.effect(IssueViewPreference, Client.use((client) =>
   Effect.succeed(issueViewPreferenceLifecycle(client))));
 
 export type IssueWorkflow = Managed<"IssueWorkflow", IssueWorkflowProps, "issueWorkflow">;
+/**
+ * A named issue workflow: the board columns, who handles each column, and where
+ * issues move next. Projects opt in with `workflow`; the rest use the workspace
+ * Default (manage that one with `DefaultIssueWorkflow`).
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * workflow's `description`. Destroying the resource deletes the workflow. Multica
+ * refuses while a project still uses it, so switch those projects first.
+ *
+ * ### Creating a workflow
+ * **Example:** Columns from existing statuses
+ * ```typescript
+ * const workflow = yield* Multica.IssueWorkflow("Simple", {
+ *   name: "Simple",
+ *   steps: [{ statusKey: "todo" }, { statusKey: "in_progress" }, { statusKey: "done" }],
+ * });
+ * ```
+ *
+ * ### New statuses
+ * `newStatus` reuses an active workspace status with the same name, or creates
+ * it. Category, color, and icon apply only on creation.
+ *
+ * **Example:** A QA column
+ * ```typescript
+ * const workflow = yield* Multica.IssueWorkflow("Release", {
+ *   name: "Release",
+ *   steps: [
+ *     { statusKey: "todo" },
+ *     { newStatus: { name: "Release QA", category: "started", color: "#3478b9", icon: "half" } },
+ *     { statusKey: "done" },
+ *   ],
+ * });
+ * ```
+ *
+ * ### Handoffs
+ * **Example:** An agent reviews each issue and sends it on or back
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const reviewer = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime });
+ * const workflow = yield* Multica.IssueWorkflow("Review", {
+ *   name: "Review",
+ *   steps: [
+ *     { statusKey: "todo" },
+ *     {
+ *       statusKey: "in_review",
+ *       handler: reviewer,
+ *       instructions: "Check the release notes and test results.",
+ *       nextStatusKey: "done",
+ *       backStatusKey: "todo",
+ *     },
+ *     { statusKey: "done" },
+ *   ],
+ * });
+ * ```
+ *
+ * ### Removing a status in use
+ * **Example:** Move issues off a removed column
+ * ```typescript
+ * const workflow = yield* Multica.IssueWorkflow("Simple", {
+ *   name: "Simple",
+ *   steps: [{ statusKey: "todo" }, { statusKey: "done" }],
+ *   statusMapping: { in_progress: "todo" },
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const IssueWorkflow = Resource<IssueWorkflow>("Multica.IssueWorkflow");
 export const IssueWorkflowProvider = () =>
   Provider.effect(
@@ -292,30 +1099,165 @@ export const IssueWorkflowProvider = () =>
     }),
   );
 
+export type SystemWakeup = Resource<
+  "Multica.SystemWakeup", SystemWakeupProps, SystemWakeupAttributes, never, Providers, Pick<SystemWakeupProps, "rule">
+>;
+/**
+ * A workspace system wakeup rule. Multica defines the rules; this resource changes
+ * whether one is on and its instruction. Fields you leave unset keep their
+ * current value. Destroying the resource only stops Alchemy managing the rule.
+ *
+ * ### Configuring a rule
+ * **Example:** Wake parent assignees with a custom instruction
+ * ```typescript
+ * yield* Multica.SystemWakeup("ChildDone", {
+ *   rule: "child_done",
+ *   enabled: true,
+ *   instruction: "A sub-issue finished. Check whether the parent is ready to close.",
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
+export const SystemWakeup = Resource<SystemWakeup>("Multica.SystemWakeup");
+export const SystemWakeupProvider = () =>
+  Provider.effect(SystemWakeup, Client.use((client) => Effect.succeed(systemWakeupLifecycle(client))));
+
 export type DefaultIssueWorkflow = Resource<
   "Multica.DefaultIssueWorkflow", DefaultIssueWorkflowProps, typeof records.issueWorkflow.Type, never, Providers
 >;
+/**
+ * The workspace's built-in Default workflow, used by projects without a named
+ * workflow. Declare it at most once per workspace. Supplying `steps` replaces the
+ * columns; omit it to change only the description. Destroying the resource only
+ * stops Alchemy managing it, since Multica never deletes the Default.
+ *
+ * ### Editing the Default
+ * **Example:** Change the Default's description
+ * ```typescript
+ * yield* Multica.DefaultIssueWorkflow("WorkspaceDefault", {
+ *   description: "Used by projects without a named workflow.",
+ * });
+ * ```
+ *
+ * **Example:** Replace the Default's columns
+ * ```typescript
+ * yield* Multica.DefaultIssueWorkflow("WorkspaceDefault", {
+ *   steps: [{ statusKey: "backlog" }, { statusKey: "todo" }, { statusKey: "in_progress" }, { statusKey: "done" }],
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const DefaultIssueWorkflow = Resource<DefaultIssueWorkflow>("Multica.DefaultIssueWorkflow");
 export const DefaultIssueWorkflowProvider = () =>
   Provider.effect(DefaultIssueWorkflow, Client.use((client) => Effect.succeed(defaultWorkflowLifecycle(client))));
 
 export type McpServer = Managed<"McpServer", McpServerProps, "mcpServer">;
+/**
+ * A workspace MCP server that agents attach through their `mcpServers` prop. The
+ * configuration is sent as a secret.
+ *
+ * MCP servers have no field for an ownership marker. If a server with the same
+ * name already exists, Alchemy reports it as unowned and adopts it only with
+ * `--adopt`. `alchemy nuke` skips MCP servers for the same reason. Destroying the
+ * resource deletes the server.
+ *
+ * ### Creating a server
+ * **Example:** Remote server with a header
+ * ```typescript
+ * const docs = yield* Multica.McpServer("Docs", {
+ *   name: "docs",
+ *   config: Redacted.make({
+ *     type: "http",
+ *     url: "https://mcp.example.com/docs",
+ *     headers: { Authorization: "Bearer docs-token" },
+ *   }),
+ * });
+ * ```
+ *
+ * **Example:** Local command
+ * ```typescript
+ * const files = yield* Multica.McpServer("Files", {
+ *   name: "files",
+ *   config: Redacted.make({ command: "npx", args: ["-y", "mcp-server-filesystem", "/srv/data"] }),
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const McpServer = Resource<McpServer>("Multica.McpServer");
 export const McpServerProvider = () => Provider.effect(McpServer, Client.use((client) =>
-  Effect.succeed(mcpServerLifecycle(client, client.workspaceId!))));
+  Effect.succeed(mcpServerLifecycle(client))));
 
 export type RuntimeProfile = Managed<"RuntimeProfile", RuntimeProfileProps, "runtimeProfile">;
+/**
+ * A runtime profile: a command that daemons launch as an agent runtime. Daemons
+ * register one runtime per profile they can run.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * profile's `description`. Destroying the resource deletes the profile and its
+ * runtimes. Multica refuses while an active agent uses one of them.
+ *
+ * :::caution
+ * Changing `runtimeType` or `protocolFamily`, or changing `daemonId` on a profile
+ * already bound to a daemon, replaces the profile. When the display name stays the
+ * same, the old profile is deleted before the new one is created.
+ * :::
+ *
+ * ### Creating a profile
+ * **Example:** Claude Code with fixed arguments
+ * ```typescript
+ * const profile = yield* Multica.RuntimeProfile("ClaudeReview", {
+ *   displayName: "Claude (review)",
+ *   runtimeType: "claude",
+ *   commandName: "claude",
+ *   fixedArgs: ["--permission-mode", "plan"],
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const RuntimeProfile = Resource<RuntimeProfile>("Multica.RuntimeProfile");
 export const RuntimeProfileProvider = () => Provider.effect(RuntimeProfile, Client.use((client) =>
-  Effect.succeed(runtimeProfileLifecycle(client, client.workspaceId!))));
+  Effect.succeed(runtimeProfileLifecycle(client))));
 
 export type RuntimeSettings = Resource<
   "Multica.RuntimeSettings", RuntimeSettingsProps, typeof records.runtime.Type, never, Providers
 >;
+/**
+ * Settings for a runtime that a daemon registered: its display name, concurrency,
+ * and who may use it. The daemon owns the runtime, so destroying the resource only
+ * stops Alchemy managing these settings.
+ *
+ * ### Configuring a runtime
+ * **Example:** Rename and share a runtime
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Pi (GXT62XDF32)" });
+ * yield* Multica.RuntimeSettings("BuildHost", {
+ *   runtime,
+ *   customName: "Build host",
+ *   visibility: "private",
+ *   sharedWith: ["bf281d9b-0000-4000-8000-000000000000"],
+ *   maxConcurrentTasks: 4,
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const RuntimeSettings = Resource<RuntimeSettings>("Multica.RuntimeSettings");
 export const RuntimeSettingsProvider = () => Provider.effect(RuntimeSettings, Client.use((client) =>
   Effect.succeed(runtimeSettingsLifecycle(client))));
 
+/**
+ * Selects a runtime by ID, or by any mix of display name, provider, daemon, and
+ * profile. The selection must match exactly one runtime.
+ */
 export type RuntimeLookup =
   | { id: string; name?: never; provider?: never; daemonId?: never; profileId?: never }
   | { id?: never; name?: string; provider?: string; daemonId?: string; profileId?: string } &
@@ -331,6 +1273,23 @@ export type Runtime = Resource<
 >;
 const runtimeResource = Resource<Runtime>("Multica.Runtime");
 
+/**
+ * A runtime that a daemon registered. `Runtime` is lookup-only: daemons create
+ * runtimes, and Alchemy reads them. The lookup fails when more than one runtime
+ * matches.
+ *
+ * ### Referencing a runtime
+ * **Example:** By display name, by provider, or by ID
+ * ```typescript
+ * const byName = Multica.Runtime.lookup({ name: "Build host" });
+ * const byProvider = Multica.Runtime.lookup({ provider: "codex", daemonId: "01a1c758-8118-7059-a0ac-312f78a68983" });
+ * const byId = Multica.Runtime.lookup({ id: "5d805bb5-f682-4c97-ae6f-f3fb193691fb" });
+ * const agent = yield* Multica.Agent("Reviewer", { name: "Reviewer", runtime: byName });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const Runtime = { lookup: runtimeResource.lookup };
 
 export const RuntimeProvider = () =>
@@ -380,6 +1339,22 @@ export type RuntimeModel = Resource<
 >;
 const modelResource = Resource<RuntimeModel>("Multica.RuntimeModel");
 
+/**
+ * A model a runtime offers. `RuntimeModel` is lookup-only. The lookup asks the
+ * runtime's daemon for its model catalog, so the daemon must be online. It waits
+ * up to about 45 seconds for the catalog.
+ *
+ * ### Choosing a model
+ * **Example:** Pin an agent to a model the runtime offers
+ * ```typescript
+ * const runtime = Multica.Runtime.lookup({ name: "Build host" });
+ * const model = Multica.RuntimeModel.lookup({ runtime, id: "claude-opus-5-5" });
+ * const agent = yield* Multica.Agent("Planner", { name: "Planner", runtime: model });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
 export const RuntimeModel = {
   lookup: ({
     runtime,
@@ -412,6 +1387,27 @@ export const RuntimeModelProvider = () =>
     }),
   );
 
+/**
+ * The Multica providers for an Alchemy stack.
+ *
+ * Credentials come from, in order: `options`; `MULTICA_TOKEN`,
+ * `MULTICA_SERVER_URL`, and `MULTICA_WORKSPACE_ID` in the environment or `.env`;
+ * then the selected Alchemy profile (`alchemy profile edit --add Multica`). The
+ * workspace is selected automatically when the token can see exactly one.
+ * Building the layer makes no request.
+ *
+ * **Example:** Stack with the Multica providers
+ * ```typescript
+ * export default Alchemy.Stack(
+ *   "Engineering",
+ *   { providers: Multica.providers(), state: Alchemy.localState() },
+ *   Effect.gen(function* () {
+ *     const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
+ *     return { projectId: project.id };
+ *   }),
+ * );
+ * ```
+ */
 export const providers = (options?: ClientOptions) =>
   Layer.effect(
     Providers,
@@ -423,12 +1419,13 @@ export const providers = (options?: ClientOptions) =>
       scheduleTriggerResource,
       AutopilotWebhookTrigger,
       DefaultIssueWorkflow,
+      SystemWakeup,
       IssueView,
       IssueViewPreference,
       IssueWorkflow,
       Label,
       assignmentResource,
-      issueReference,
+      workspaceMemberReference,
       Project,
       ProjectMember,
       ProjectResource,
@@ -451,12 +1448,13 @@ export const providers = (options?: ClientOptions) =>
         AutopilotScheduleTriggerProvider(),
         AutopilotWebhookTriggerProvider(),
         DefaultIssueWorkflowProvider(),
+        SystemWakeupProvider(),
         IssueViewProvider(),
         IssueViewPreferenceProvider(),
         IssueWorkflowProvider(),
         LabelProvider(),
         LabelAssignmentProvider(),
-        IssueLookupProvider(),
+        WorkspaceMemberProvider(),
         ProjectProvider(),
         ProjectMemberProvider(),
         ProjectResourceProvider(),
@@ -470,8 +1468,9 @@ export const providers = (options?: ClientOptions) =>
         RuntimeModelProvider(),
       ),
     ),
-    Layer.provideMerge(
-      Layer.effect(Client, Client.use(resolveWorkspace)).pipe(Layer.provide(clientLayer(options))),
-    ),
+    Layer.provideMerge(clientLayer(options)),
+    Layer.provideMerge(MulticaAuth),
+    Layer.provideMerge(ProfileStoreLive),
+    Layer.provideMerge(CredentialsStoreLive),
     Layer.orDie,
   );

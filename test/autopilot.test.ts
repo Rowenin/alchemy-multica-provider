@@ -1,3 +1,4 @@
+import type { ProjectMember } from "../src/index.ts";
 import { expect, test } from "bun:test";
 import { Cron, Effect, Redacted } from "effect";
 import { scheduleCronFields, autopilotLifecycle, scheduleTriggerLifecycle, webhookTriggerLifecycle, collaboratorLifecycle, type AutopilotWebhookTriggerProps } from "../src/autopilot.ts";
@@ -116,7 +117,7 @@ test("collaborator retry, move and destruction preserve independent grants", asy
   const news = { autopilot: "p", memberId: "editor" };
   await Effect.runPromise(Effect.flip(service.reconcile({ news })));
   const output = await Effect.runPromise(service.reconcile({ news }));
-  const moved = await Effect.runPromise(service.reconcile({ news: { ...news, memberId: "next" }, output }));
+  const moved = await Effect.runPromise(service.reconcile({ news: { autopilot: news.autopilot, member: { userId: "next" } as unknown as ProjectMember }, output }));
   expect([...members]).toEqual(["other", "next"]);
   await Effect.runPromise(service.delete({ output: moved }));
   await Effect.runPromise(service.delete({ output: moved }));

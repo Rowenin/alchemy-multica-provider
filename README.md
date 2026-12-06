@@ -4,9 +4,15 @@ Use a Multica personal access token to manage agents, autopilots, issue workflow
 
 ## Configure a stack
 
-Set `MULTICA_TOKEN` in your environment or local `.env`. The default server is `https://api.multica.ai`. Set `MULTICA_SERVER_URL` for a self-hosted installation. HTTP, HTTPS, ports, and reverse-proxy path prefixes are supported.
+Store a Multica personal access token in an Alchemy profile:
 
-The provider selects the workspace automatically when the token can see exactly one. Otherwise set `MULTICA_WORKSPACE_ID` to the workspace UUID. To configure a stack in code, pass `{ token, serverUrl, workspaceId }` to `providers()`. The token can be an Effect `Redacted<string>`.
+```sh
+alchemy profile edit --add Multica
+```
+
+The profile holds the token, an optional server URL (default `https://api.multica.ai`) and an optional workspace UUID. HTTP, HTTPS, ports, and reverse-proxy path prefixes are supported. In CI, or whenever they are set, `MULTICA_TOKEN`, `MULTICA_SERVER_URL` and `MULTICA_WORKSPACE_ID` take precedence over the profile. To configure a stack in code, pass `{ token, serverUrl, workspaceId }` to `providers()`. The token can be an Effect `Redacted<string>`.
+
+The provider selects the workspace automatically when the token can see exactly one. Credentials and the workspace are resolved on the first API call, so building the providers layer makes no request.
 
 ```ts
 import * as Alchemy from "alchemy";
@@ -25,11 +31,13 @@ export default Alchemy.Stack(
 
 Pass a yielded resource directly into another resource’s relationship input. For example, use `leader: agent` on a squad, `lead: agent` on a project, or `assignee: squad` on an autopilot. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
 
-Top-level managed resources support lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Resources with descriptions carry an instance marker at the end of their Multica description so a retried deployment can recover a successful create after a lost HTTP response. Destroying an agent or squad archives it. Changing a label's resource type replaces the label.
+Top-level managed resources support lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Multica has no tags, so resources with descriptions carry an `[alchemy:instance=…]` marker at the end of their description (triggers use the label, issue views the display document, remote skills `config.alchemy_instance_id`). A retried deployment uses it to recover a create whose HTTP response was lost, and `alchemy unsafe nuke` uses it to find only Alchemy-owned objects. MCP servers carry no marker, so nuke never lists them.
+
+Destroying an agent, squad, or autopilot archives it, because Multica's delete endpoints archive these. Agent names stay reserved after archive, so redeploying an agent with the same name restores the archived Alchemy agent instead of failing. Changing a label's resource type replaces the label.
 
 ## Label assignments
 
-Each assignment manages one label on one target. The label's `resourceType` must match the target. Pass an agent, skill, or issue reference as `resource`. Use `.lookup({ id })` when you have an existing target or label UUID.
+Each assignment manages one label on one target. The label's `resourceType` must match the target. Pass an agent or skill reference as `resource`. Use `.lookup({ id })` when you have an existing target or label UUID.
 
 ```ts
 const label = yield* Multica.Label("ReleaseAgents", {
@@ -37,7 +45,6 @@ const label = yield* Multica.Label("ReleaseAgents", {
 });
 yield* Multica.LabelAssignment("CoordinatorLabel", { label, resource: coordinator });
 yield* Multica.LabelAssignment("ChecklistLabel", { label: skillLabel, resource: checklist });
-yield* Multica.LabelAssignment("IssueLabel", { label: issueLabel, resource: Multica.Issue.lookup({ id: issueId }) });
 ```
 
 Declaring an existing assignment adopts it. Removing the declaration detaches that label from that target. The label and other assignments keep their own lifecycles.
@@ -80,6 +87,22 @@ yield* Multica.DefaultIssueWorkflow("WorkspaceDefault", {
 
 The operation client also supports edit previews (`UpdateIssueWorkflow` with `dry_run: true`), brief previews, and single-column updates (`SetIssueWorkflowHandoff`). That last operation accepts `copy_for_project_id` to copy a named workflow and switch one project to the copy in a single transaction.
 
+## Workspace wakeup defaults
+
+Multica’s `child_done` rule hands work back to the parent issue’s current assignee when the last sub-issue closes. For staged work, it also fires when the current stage finishes. For example, if a release has separate testing and documentation tasks, closing the first leaves the parent waiting. Closing the last prompts the assignee to review both results.
+
+An assigned agent receives the follow-up work. A squad’s leader handles it for a squad. A human assignee receives an inbox notification. The `instruction` tells an agent what to do on the parent.
+
+```ts
+yield* Multica.SystemWakeup("ChildDone", {
+  rule: "child_done",
+  enabled: true,
+  instruction: "Review the completed work and summarize the result on the parent.",
+});
+```
+
+The rule is enabled by default. A workspace owner or admin can change the workspace default, and individual issues can override it. An empty workspace instruction selects Multica’s built-in prompt to check dependencies before advancing a stage and bring the results together when all children close. Removing the declaration releases management and preserves the current default.
+
 ## Projects
 
 Pass an issue workflow to `Project` with `workflow`, or use `workflowId`. A project with existing issues may need `statusMapping` when it changes workflows. The keys are old status keys and the values are their destination status keys. Set `workflow: null` to select the workspace default.
@@ -89,7 +112,7 @@ const project = yield* Multica.Project("Roadmap", {
   title: "Roadmap",
   workflow,
   visibility: "private",
-  memberIds: [ownerId, reviewerId],
+  members: [ownerId, reviewerId],
 });
 
 yield* Multica.ProjectRepository("Source", {
@@ -112,14 +135,17 @@ Repositories also accept `defaultBranchHint`. Directories default to `"in_place"
 
 When converting an existing `ProjectResource`, keep its logical ID and project. Both constructors use the existing attachment provider and state. Use `ProjectResource.lookup({ projectId, id })` to look up either kind. The standalone client's `api(client).projects.create` also accepts `resources` for atomic creation.
 
-Manage one workspace user's project membership with a project reference and their user UUID.
+Look up an existing workspace member by email, membership ID, or display name. Each selector matches the whole value, ignoring case and surrounding whitespace. Duplicate matches fail. The membership ID identifies the workspace membership, and the provider uses its user ID when passing the person to other resources.
 
 ```ts
-yield* Multica.ProjectMember("ReviewerAccess", { project, userId: reviewerUserId });
-const existing = Multica.ProjectMember.lookup({ projectId: project.id, userId: reviewerUserId });
+const reviewer = Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" });
+// Alternatives: Multica.WorkspaceMember.lookup({ id: membershipId }) or Multica.WorkspaceMember.lookup({ name: "Sam Lee" })
+yield* Multica.ProjectMember("ReviewerAccess", { project, member: reviewer });
+yield* Multica.SquadMember("ReviewTeam", { squad, member: reviewer });
+const existing = Multica.ProjectMember.lookup({ projectId: project.id, userId: reviewer.userId });
 ```
 
-The declaration takes ownership of an existing membership for the same pair. Removing it revokes that membership. Multica requires a change of lead before the current human lead can be removed. Give each membership one owner in the stack when also using `Project.memberIds`.
+The declaration takes ownership of an existing membership for the same pair. Removing it revokes that membership. Multica requires a change of lead before the current human lead can be removed. Give each membership one owner in the stack when also using `Project.members`.
 
 Use `archived: true` to archive a project and `false` to restore it. Multica pauses affected autopilots on archive. Destroying the project resource calls Multica's project deletion endpoint. Use `subscribed` for the deploying user's subscription. Removing a previously declared private-project member ID removes that person's membership unless they are the current human lead. Live progress, activity, search, membership lists, and the owner join action are available through the operation client.
 
@@ -136,10 +162,10 @@ const squad = yield* Multica.Squad("ReleaseTeam", {
 });
 
 yield* Multica.SquadMember("Reviewer", { squad, agent: reviewer, role: "Review test results" });
-yield* Multica.SquadMember("ReleaseOwner", { squad, memberId: workspaceMemberUuid });
+yield* Multica.SquadMember("ReleaseOwner", { squad, member: workspaceMemberUuid });
 ```
 
-Use an agent resource or agent UUID for `agent`, and a human workspace member UUID for `memberId`. A membership declaration adopts an existing matching membership and manages its role. Removing the declaration removes that membership. Multica retains the current leader. Use one declaration per squad and member pair.
+Use an agent resource or agent UUID for `agent`, and a project member reference or human user UUID for `member`. A membership declaration adopts an existing matching membership and manages its role. Removing the declaration removes that membership. Multica retains the current leader. Use one declaration per squad and member pair.
 
 The default handoff mode is `"leader"`, which routes member replies through the leader. Use `"direct"` to allow handoffs between members. The squad output includes `memberCount` and `memberPreview` when returned by the server. Query live status and briefings with `client.call("ListSquadMemberStatus", { params: { id } })` and `client.call("ListSquadBriefs", { params: { id } })`.
 
@@ -214,7 +240,7 @@ yield* Multica.IssueViewPreference("ProjectViewBar", {
 });
 ```
 
-`Multica.IssueViewQuery` types every saved filter. Project and label filters accept resource references or IDs. Assignee and creator filters accept agents, squads, or an explicit actor such as `{ type: "member", id: memberId }`. The same references work in `advancedFilter` conditions. Custom property filters use property and option IDs, and status filters use workflow status keys.
+`Multica.IssueViewQuery` types every saved filter. Project and label filters accept resource references or IDs. Assignee and creator filters accept agents, squads, project member references, or an explicit actor such as `{ type: "member", id: memberId }`. The same references work in `advancedFilter` conditions. Custom property filters use property and option IDs, and status filters use workflow status keys.
 
 A view defaults to workspace scope and private visibility. Project scope accepts a project reference or UUID. Workspace and project scopes accept the `all`, `members`, and `agents` variants. Personal views use `scope: "my"` with `assigned`, `created`, `involved`, or `any` and are always private. Changing the scope or project replaces the view. Other edits use Multica’s revision check.
 
@@ -271,7 +297,7 @@ const webhook = yield* Multica.AutopilotWebhookTrigger("Published", {
   signingSecret: yield* Config.Redacted("RELEASE_WEBHOOK_SECRET"),
   eventFilters: [{ event: "release", actions: ["published"] }],
 });
-yield* Multica.AutopilotCollaborator("Editor", { autopilot, memberId });
+yield* Multica.AutopilotCollaborator("Editor", { autopilot, member: reviewer });
 return { endpoint: webhook.webhookUrl };
 ```
 
@@ -344,10 +370,10 @@ The standalone client exposes the same profile operations under `api(client).run
 
 ```ts
 import { Effect, Schema, Stream } from "effect";
-import { api, Client, clientLayer, resolveWorkspace } from "alchemy-multica-provider";
+import { api, Client, clientLayer } from "alchemy-multica-provider";
 
 const read = Effect.gen(function* () {
-  const client = yield* resolveWorkspace(yield* Client);
+  const client = yield* Client;
   const labels = yield* api(client).labels.listPage({ resourceType: "agent" });
   const issues = yield* Stream.runCollect(api(client).issues.list({ priority: "high" }));
   const me = yield* client.callAs(Schema.Struct({ id: Schema.String }))("GetMe");
@@ -357,7 +383,7 @@ const read = Effect.gen(function* () {
 await Effect.runPromise(read.pipe(Effect.provide(clientLayer())));
 ```
 
-Use `makeClient({ token, serverUrl, workspaceId })` when you already have the settings. A client can call user-scoped endpoints such as `ListWorkspaces` with a token alone. Use `client.withWorkspace(id)` to select another workspace.
+`clientLayer()` resolves credentials like `providers()` does. Use `makeClient({ token, serverUrl, workspaceId })` when you already have the settings; `resolveWorkspace(client)` selects the only visible workspace for such a client. A client can call user-scoped endpoints such as `ListWorkspaces` with a token alone. `client.workspace` resolves the selected workspace ID, and `client.withWorkspace(id)` selects another one.
 
 - `api(client)` provides typed create, get, update, remove, listPage, and streaming list operations for the eight managed resource families. These decode the resource attributes used by the provider.
 - `client.call("GetIssue", { params: { id } })` returns the full JSON response as `unknown`. Operation names and path parameters come from Multica's Go router. `callAs(schema)` validates and types the response.
@@ -366,6 +392,30 @@ Use `makeClient({ token, serverUrl, workspaceId })` when you already have the se
 
 Failures use the `MulticaError` tag. HTTP errors include the status, error body, and any Retry-After header. GET and HEAD requests retry 429, 502, 503, and 504 up to twice. Set `readRetries: 0` to disable retries. Writes surface failures immediately.
 
+## Scope
+
+The provider manages workspace configuration: agents, squads, skills, labels, projects, issue workflows, issue views, autopilots and their triggers, MCP servers, runtime profiles and settings, and the memberships between them. These are out of scope:
+
+- **Issues, comments, attachments, chat, and inbox items.** These are end-user data, not configuration. Use the HTTP client for them.
+- **Workspaces, invitations, and personal access tokens.** These are account administration, and the stack itself runs inside one workspace with one token.
+- **Cloud billing and subscriptions** (`/api/cloud-billing`, `/api/cloud-subscriptions`).
+- **Daemon endpoints** (`/api/daemon/…`, model-list results, task claims). Multica's daemon calls these; user code doesn't.
+- **Bindings and runtimes.** Multica runs agents on its own daemons rather than hosting user code that Alchemy deploys, so there is no host to bind to.
+
 ## Develop
 
-Run `bun install`, `bun run typecheck`, and `bun test`. The tests use fixture credentials. Run `bun run vendor` to populate the ignored upstream checkouts and `go run scripts/generate-routes.go` to refresh the operation catalog after updating Multica.
+Run `bun install`, `bun run typecheck`, and `bun test`. The unit tests use fixture credentials. Run `bun run vendor` to populate the ignored upstream checkouts and `go run scripts/generate-routes.go` to refresh the operation catalog after updating Multica.
+
+### Live tests
+
+`bun run test:live` deploys, updates, replaces and destroys every resource in a real Multica workspace. Use a dedicated test workspace, never a production one. Put its settings in a gitignored `.env.live`:
+
+```sh
+MULTICA_TEST_TOKEN=mul_…
+MULTICA_TEST_WORKSPACE_ID=<test workspace UUID>
+MULTICA_TEST_SERVER_URL=https://api.multica.ai
+MULTICA_TEST_RUNTIME_ID=<an online runtime in that workspace>   # agent, squad, and autopilot suites
+MULTICA_TEST_MEMBER_ID=<a second member's user ID>              # project member and collaborator suites
+```
+
+The suites skip what their missing variables gate. Names are derived from the test stage (`test_$USER` by default), so reruns reuse the same objects. Archived agents and autopilots stay behind after a run because Multica cannot delete them.

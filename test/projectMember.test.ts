@@ -1,3 +1,4 @@
+import type { ProjectMember } from "../src/index.ts";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { makeClient } from "../src/Client.ts";
@@ -32,7 +33,7 @@ test("recover a lost project member add, move one grant, and honor lead protecti
   expect(writes).toBe(1);
   expect(await Effect.runPromise(service.read({ olds: news }))).toEqual(output);
   expect(output).toMatchObject({ userId: "sam", projectId: "release", addedBy: "admin" });
-  const moved = { news: { ...news, userId: "alex" }, output };
+  const moved = { news: { project: news.project, member: { userId: "alex" } as unknown as ProjectMember }, output };
   expect(await Effect.runPromise(service.diff(moved))).toEqual({ action: "replace" });
   const alex = await Effect.runPromise(service.reconcile(moved));
   expect([...users]).toEqual(["other", "alex"]);

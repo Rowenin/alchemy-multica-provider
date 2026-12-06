@@ -26,7 +26,7 @@ test("runtime patches respect omitted fields and release a daemon-owned runner o
 test("profile retries recover the server ID and omit immutable fields on PATCH", async () => {
   let row: Record<string, unknown> | undefined;
   let creates = 0;
-  const service = runtimeProfileLifecycle(makeClient({ token: "fixture", fetch: async (url, init) => {
+  const service = runtimeProfileLifecycle(makeClient({ token: "fixture", workspaceId: "test", fetch: async (url, init) => {
     expect(url.pathname).toStartWith("/api/workspaces/test/runtime-profiles");
     if (init.method === "GET") return Response.json(url.pathname.endsWith("profiles") ? { runtime_profiles: row ? [row] : [] } : row);
     const body = JSON.parse(String(init.body));
@@ -41,7 +41,7 @@ test("profile retries recover the server ID and omit immutable fields on PATCH",
     expect(body).not.toHaveProperty("protocol_family");
     Object.assign(row!, body);
     return Response.json(row);
-  } }), "test");
+  } }));
   const news = { displayName: "Review", commandName: "codex", runtimeType: "codex", daemonId: "d" };
   const args = { news, instanceId: "instance" };
   await Effect.runPromise(Effect.flip(service.reconcile(args)));

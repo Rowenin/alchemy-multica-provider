@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { stringify as stringifyYaml } from "yaml";
 import { api, records, type SkillProps } from "./Api.ts";
-import { MulticaError, type makeClient } from "./Client.ts";
+import { MulticaError, type MulticaClient } from "./Client.ts";
 import { instanceMarker, lifecycle } from "./lifecycle.ts";
 
 type RemoteSkill = {
@@ -17,7 +17,9 @@ type FolderSkill = {
   files: NonNullable<SkillProps["files"]>;
 };
 
+/** A `SKILL.md` built from frontmatter and a Markdown body. */
 export interface InlineSkillProps {
+  /** YAML frontmatter fields. */
   frontmatter: {
     name: string;
     description: string;
@@ -27,13 +29,19 @@ export interface InlineSkillProps {
     "allowed-tools"?: string;
     [key: string]: unknown;
   };
+  /** Markdown body after the frontmatter. */
   body: string;
+  /** Supporting files by relative path. */
   files?: Readonly<Record<string, string>>;
 }
 
 type InlineSkill = InlineSkillProps & { type: "inline" };
 
 export interface SkillResourceProps extends Omit<SkillProps, "content"> {
+  /**
+   * `SKILL.md` text, or a source from `Skill.Inline`, `Skill.Folder`, `Skill.GitHub`, `Skill.ClawHub`, or `Skill.SkillSh`.
+   * Remote sources are imported and refreshed on each deploy.
+   */
   content?: string | InlineSkill | RemoteSkill | FolderSkill;
 }
 
@@ -98,12 +106,15 @@ const configObject = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 
-export function skillLifecycle(client: ReturnType<typeof makeClient>) {
+export function skillLifecycle(client: MulticaClient) {
   const skills = api(client).skills;
   const service = lifecycle(
     skills,
     () => skills.listPage(),
-    (record, instanceId) => configObject(record.config).alchemy_instance_id === instanceId,
+    (record) => {
+      const owner = configObject(record.config).alchemy_instance_id;
+      return typeof owner === "string" ? owner : undefined;
+    },
   );
   const refresh = client.callAs(records.skill);
 

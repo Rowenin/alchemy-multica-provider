@@ -3,33 +3,86 @@ import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
 import { records } from "./Api.ts";
-import { MulticaError, type makeClient } from "./Client.ts";
+import { MulticaError, type MulticaClient } from "./Client.ts";
 import type { IssueView, Project } from "./Providers.ts";
 import { id } from "./relationships.ts";
 
 import { issueViewQuery, type IssueViewQuery } from "./issueViewQuery.ts";
 
-type Client = ReturnType<typeof makeClient>;
+type Client = MulticaClient;
 type View = typeof records.issueView.Type;
 type Preference = typeof records.issueViewPreference.Type;
-type ProjectScope = { scope: "project"; project: Project | string };
-type SharedScope = { scope?: "workspace"; project?: never } | ProjectScope;
-type ViewScope = (SharedScope & { variant?: "all" | "members" | "agents"; visibility?: "private" | "workspace" })
-  | { scope: "my"; project?: never; variant: "assigned" | "created" | "involved" | "any"; visibility?: "private" };
+type ProjectScope = {
+  /** Where the view appears. Changing it replaces the resource. */
+  scope: "project";
+  /** The project: a `Project` resource or project ID. Changing it replaces the resource. */
+  project: Project | string;
+};
+type SharedScope = {
+  /**
+   * Where the view appears. Changing it replaces the resource.
+   * @default "workspace"
+   */
+  scope?: "workspace";
+  project?: never;
+} | ProjectScope;
+type ViewScope = (SharedScope & {
+  /**
+   * Which issues the tab covers.
+   * @default "all"
+   */
+  variant?: "all" | "members" | "agents";
+  /**
+   * `private` shows the view to you only. `workspace` shares it.
+   * @default "private"
+   */
+  visibility?: "private" | "workspace";
+})
+  | {
+      /** Where the view appears. Changing it replaces the resource. */
+      scope: "my";
+      project?: never;
+      /** Which of your issues the view covers. */
+      variant: "assigned" | "created" | "involved" | "any";
+      /** "My issues" views are always private. */
+      visibility?: "private";
+    };
 
 export type IssueViewProps = ViewScope & {
+  /** View name. Names need not be unique. */
   name: string;
+  /** Saved filter, grouping, and sort. */
   query?: IssueViewQuery;
+  /** Client display settings. Alchemy stores its instance marker in this document. */
   display?: Record<string, unknown> & { viewMode?: "board" | "list" | "table" | "gantt" | "swimlane" };
 };
 
 type ViewBarItem = IssueView | string;
 
-type ViewBarSettings = { order?: ViewBarItem[]; hidden?: ViewBarItem[] };
+type ViewBarSettings = {
+  /** Tab order: `IssueView` resources or raw item keys. */
+  order?: ViewBarItem[];
+  /** Tabs to hide: `IssueView` resources or raw item keys. */
+  hidden?: ViewBarItem[];
+};
 
 export type IssueViewPreferenceProps = (SharedScope | {
-  scope: "my" | "sidebar" | "sidebar_projects" | "projects_page"; project?: never;
-}) & ViewBarSettings & { prefs?: Record<string, unknown> & ViewBarSettings };
+  /** Which view bar this preference configures. Changing it replaces the resource. */
+  scope: "my" | "sidebar" | "sidebar_projects" | "projects_page";
+  project?: never;
+}) & ViewBarSettings & {
+  /** The whole preference document. `order` and `hidden` take precedence over the same keys here. */
+  prefs?: Record<string, unknown> & ViewBarSettings;
+};
+
+// alchemy-provider skill step 4: an identity input that is still unresolved replaces, as in AWS DefaultSecurityGroup.
+const scopeMoved = (news: Input<IssueViewProps | IssueViewPreferenceProps>, scopeType: string, scopeId?: string | null) => {
+  const scope = "scope" in news ? news.scope : undefined;
+  if ((scope ?? "workspace") !== scopeType) return true;
+  if (scope !== "project") return false;
+  if (!("project" in news) || news.project === undefined || !isResolved(news.project)) return true;
+  return id(news.project) !== scopeId;
+};
 
 const target = (props: IssueViewProps | IssueViewPreferenceProps) => ({
   scope_type: props.scope ?? "workspace", scope_id: props.scope === "project" ? id(props.project) : undefined,
@@ -64,14 +117,16 @@ export function issueViewLifecycle(client: Client) {
       !isDeepStrictEqual(row.query, desired.query) || !isDeepStrictEqual(row.display, desired.display);
   };
   return {
-    stables: ["id"] as "id"[], list: () => list().pipe(Effect.map((rows) => [...rows])), lookup, read,
+    stables: ["id"] as "id"[],
+    list: () => list().pipe(Effect.map((rows) => rows.filter((row) => typeof row.display[marker] === "string"))),
+    lookup, read,
     diff: ({ output, news, instanceId }: { output?: View; news: Input<IssueViewProps>; instanceId: string }) => Effect.sync(() => {
-      if (!output || !isResolved(news)) return;
-      if (moved(output, news)) return { action: "replace" as const };
-      if (changed(output, news, instanceId)) return { action: "update" as const };
+      if (!output) return;
+      if (scopeMoved(news, output.scopeType, output.scopeId)) return { action: "replace" as const };
+      if (isResolved(news) && changed(output, news, instanceId)) return { action: "update" as const };
     }),
     reconcile: Effect.fn(function* ({ news, output, instanceId }: { news: IssueViewProps; output?: View; instanceId: string }) {
-      const row = output ?? (yield* recover(instanceId));
+      const row = (output && (yield* lookup(output))) ?? (yield* recover(instanceId));
       const desired = fields(news, instanceId);
       if (!row) return yield* client.callAs(records.issueView)("CreateIssueView", { json: { ...target(news), ...desired } });
       if (moved(row, news)) return yield* new MulticaError({ message: "Changing issue view scope requires replacement" });
@@ -104,10 +159,9 @@ export function issueViewPreferenceLifecycle(client: Client) {
     read: ({ output }: { output?: Preference }) => output
       ? readPreference({ scope_type: output.scopeType, scope_id: output.scopeId }) : Effect.undefined,
     diff: ({ news, output }: { news: Input<IssueViewPreferenceProps>; output?: Preference }) => Effect.sync(() => {
-      if (!output || !isResolved(news)) return;
-      const scope = target(news);
-      if (scope.scope_type !== output.scopeType || (scope.scope_id && scope.scope_id !== output.scopeId)) return { action: "replace" as const };
-      if (!isDeepStrictEqual(preferenceDocument(news), output.prefs)) return { action: "update" as const };
+      if (!output) return;
+      if (scopeMoved(news, output.scopeType, output.scopeId)) return { action: "replace" as const };
+      if (isResolved(news) && !isDeepStrictEqual(preferenceDocument(news), output.prefs)) return { action: "update" as const };
     }),
     reconcile: ({ news }: { news: IssueViewPreferenceProps }) => client.callAs(records.issueViewPreference)("PutIssueViewPreference", {
       json: { ...target(news), prefs: preferenceDocument(news) },
