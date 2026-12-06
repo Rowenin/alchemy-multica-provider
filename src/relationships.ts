@@ -7,7 +7,6 @@ type Ref<Name extends string> = { readonly Type: `Multica.${Name}`; readonly id:
 type Agent = Ref<"Agent">;
 type Squad = Ref<"Squad">;
 type Project = Ref<"Project">;
-type Issue = Ref<"Issue">;
 
 function id(resource: Ref<string> | string): string {
   return typeof resource === "string" ? resource : (resource as unknown as { id: string }).id;
@@ -25,42 +24,54 @@ function actor(resource: AgentOrSquad) {
   };
 }
 
-export type AgentProps = Omit<Api.AgentInput, "runtimeId"> &
-  Choice<{ runtime: Ref<"Runtime"> | string }, Pick<Api.AgentInput, "runtimeId">>;
-export const agentInput = ({ runtime, runtimeId, ...props }: AgentProps): Api.AgentInput => ({
-  ...props,
-  runtimeId: runtime === undefined ? runtimeId! : id(runtime),
-});
+type Runner = Ref<"Runtime"> | string;
+type ModelRef = Ref<"RuntimeModel"> & { readonly runtimeId: Output<string> };
+type ManualModel = { runtime: Runner; model: string };
 
-export type SquadProps = Omit<Api.SquadInput, "leaderId"> &
+export type AgentProps = Omit<Api.AgentInput, "runtimeId" | "model"> &
+  (
+    | (Choice<{ runtime: Runner }, { runtimeId: string }> & { model?: string })
+    | { runtime: ModelRef | ManualModel; runtimeId?: never; model?: never }
+  );
+
+export const agentInput = ({ runtime, runtimeId, model, ...props }: AgentProps): Api.AgentInput => {
+  if (runtime && typeof runtime === "object") {
+    if ("runtime" in runtime)
+      return { ...props, runtimeId: id(runtime.runtime), model: runtime.model };
+    if ("runtimeId" in runtime) {
+      // Alchemy resolves both output attributes before invoking the provider.
+      const selected = runtime as unknown as { runtimeId: string; id: string };
+      return { ...props, runtimeId: selected.runtimeId, model: selected.id };
+    }
+  }
+  return { ...props, runtimeId: runtime === undefined ? runtimeId! : id(runtime), model };
+};
+
+export type SquadProps = Api.SquadSettings & Omit<Api.SquadInput, "leaderId"> &
   Choice<{ leader: Agent | string }, Pick<Api.SquadInput, "leaderId">>;
-export const squadInput = ({ leader, leaderId, ...props }: SquadProps): Api.SquadInput => ({
+export const squadInput = ({ leader, leaderId, ...props }: SquadProps): Api.SquadInput & Api.SquadSettings => ({
   ...props,
   leaderId: leader === undefined ? leaderId! : id(leader),
 });
 
 type ProjectLink = Choice<{ project?: Project | string }, { projectId?: string }>;
 export type ProjectProps = Omit<Api.ProjectInput, "leadType" | "leadId"> &
-  Choice<{ lead?: Agent }, Pick<Api.ProjectInput, "leadType" | "leadId">>;
-export const projectInput = ({ lead, ...props }: ProjectProps): Api.ProjectInput =>
-  lead ? { ...props, leadType: "agent", leadId: id(lead) } : props;
-
-export type IssueProps = Omit<
-  Api.IssueInput,
-  "projectId" | "parentIssueId" | "assigneeId" | "assigneeType"
-> &
-  ProjectLink &
-  Choice<{ parent?: Issue | string }, { parentIssueId?: string }> &
-  Choice<{ assignee?: AgentOrSquad }, Pick<Api.IssueInput, "assigneeType" | "assigneeId">>;
-export const issueInput = ({ project, parent, assignee, ...props }: IssueProps): Api.IssueInput => {
-  const assigned = assignee && actor(assignee);
-  return {
-    ...props,
-    ...(project !== undefined && { projectId: id(project) }),
-    ...(parent !== undefined && { parentIssueId: id(parent) }),
-    ...(assigned && { assigneeType: assigned.type, assigneeId: assigned.id }),
+  Choice<{ lead?: Agent }, Pick<Api.ProjectInput, "leadType" | "leadId">> &
+  Choice<{ workflow?: Ref<"IssueWorkflow"> | string | null }, { workflowId?: string | null }> & {
+    statusMapping?: Record<string, string>;
+    archived?: boolean;
+    subscribed?: boolean;
   };
-};
+export const projectInput = ({ lead, workflow, workflowId, ...props }: ProjectProps) => ({
+  ...props,
+  workflowId: workflow === undefined ? workflowId : workflow === null ? null : id(workflow),
+  ...(lead && { leadType: "agent" as const, leadId: id(lead) }),
+});
+
+export type ProjectResourceProps = Api.ProjectAttachment & { project: Project | string };
+export const projectResourceInput = ({ project, ...attachment }: ProjectResourceProps) => ({
+  projectId: id(project), ...attachment,
+});
 
 export type AutopilotProps = Omit<Api.AutopilotInput, "projectId" | "assigneeType" | "assigneeId"> &
   ProjectLink &
@@ -89,3 +100,29 @@ export const workflowInput = ({ steps, ...props }: IssueWorkflowProps): Api.Issu
     handler: handler && !("type" in handler) ? actor(handler) : handler,
   })),
 });
+
+export type SquadMemberProps = { squad: Squad | string; role?: string } &
+  Choice<{ agent: Agent | string }, { memberId: string }>;
+
+export const membershipKey = (props: SquadMemberProps) => ({
+  squadId: id(props.squad),
+  memberType: props.agent === undefined ? "member" as const : "agent" as const,
+  memberId: props.agent === undefined ? props.memberId : id(props.agent),
+});
+
+export type MembershipKey = ReturnType<typeof membershipKey>;
+
+export type LabelAssignmentInputs = { label: Ref<"Label"> | string } & (
+  | { agent: Agent | string; skill?: never; issueId?: never }
+  | { skill: Ref<"Skill"> | string; agent?: never; issueId?: never }
+  | { issueId: string; skill?: never; agent?: never }
+);
+
+export function labelAssignmentKey(props: LabelAssignmentInputs) {
+  const labelId = id(props.label);
+  if (props.agent !== undefined) return { labelId, resourceType: "agent" as const, resourceId: id(props.agent) };
+  if (props.skill !== undefined) return { labelId, resourceType: "skill" as const, resourceId: id(props.skill) };
+  return { labelId, resourceType: "issue" as const, resourceId: props.issueId };
+}
+
+export type LabelAssignmentKey = ReturnType<typeof labelAssignmentKey>;

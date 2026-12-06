@@ -1,6 +1,6 @@
 # Multica provider for Alchemy
 
-Use a Multica personal access token to manage agents, autopilots, issues, issue workflows, labels, projects, skills, and squads from an Alchemy stack. The package also includes a standalone Effect HTTP client for the Multica server API.
+Use a Multica personal access token to manage agents, autopilots, issue workflows, labels, projects, skills, and squads from an Alchemy stack. The package also includes a standalone Effect HTTP client for the Multica server API.
 
 ## Configure a stack
 
@@ -18,18 +18,92 @@ export default Alchemy.Stack(
   { providers: Multica.providers(), state: Alchemy.localState() },
   Effect.gen(function* () {
     const project = yield* Multica.Project("Roadmap", { title: "Roadmap" });
-    const issue = yield* Multica.Issue("Release", {
-      title: "Prepare first release",
-      project,
-    });
-    return { issueId: issue.id };
+    return { projectId: project.id };
   }),
 );
 ```
 
-Pass a yielded resource directly into another resource’s relationship input. For example, use `leader: agent` on a squad, `project` on an issue, or `assignee: squad` on an autopilot. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
+Pass a yielded resource directly into another resource’s relationship input. For example, use `leader: agent` on a squad, `lead: agent` on a project, or `assignee: squad` on an autopilot. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
 
-Each resource supports lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Alchemy-managed resources carry an instance marker at the end of their Multica description so a retried deployment can recover a successful create after a lost HTTP response. Destroying an agent or squad archives it. Changing a label's resource type replaces the label.
+Top-level managed resources support lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Resources with descriptions carry an instance marker at the end of their Multica description so a retried deployment can recover a successful create after a lost HTTP response. Destroying an agent or squad archives it. Changing a label's resource type replaces the label.
+
+## Label assignments
+
+Each assignment manages one label on one target. The label's `resourceType` must match the target. Pass an agent, skill, or issue reference as `resource`. Use `.lookup({ id })` when you have an existing target or label UUID.
+
+```ts
+const label = yield* Multica.Label("ReleaseAgents", {
+  resourceType: "agent", name: "release", color: "#3478b9",
+});
+yield* Multica.LabelAssignment("CoordinatorLabel", { label, resource: coordinator });
+yield* Multica.LabelAssignment("ChecklistLabel", { label: skillLabel, resource: checklist });
+yield* Multica.LabelAssignment("IssueLabel", { label: issueLabel, resource: Multica.Issue.lookup({ id: issueId }) });
+```
+
+Declaring an existing assignment adopts it. Removing the declaration detaches that label from that target. The label and other assignments keep their own lifecycles.
+
+The standalone client can attach issue labels in the issue-create transaction. The response exposes the labels returned by the server. For usage counts, query the workspace label list.
+
+```ts
+const issue = yield* api(client).issues.create({ title: "Review release", labelIds: [labelId] });
+const attached = issue.labels;
+const labels = yield* api(client).labels.listPage({ resourceType: "issue" });
+const usageCount = labels.find((label) => label.id === labelId)?.usageCount;
+```
+
+## Projects
+
+Pass an issue workflow to `Project` with `workflow`, or use `workflowId`. A project with existing issues may need `statusMapping` when it changes workflows. The keys are old status keys and the values are their destination status keys. Set `workflow: null` to select the workspace default.
+
+```ts
+const project = yield* Multica.Project("Roadmap", {
+  title: "Roadmap",
+  workflow,
+  visibility: "private",
+  memberIds: [ownerId, reviewerId],
+});
+
+yield* Multica.ProjectRepository("Source", {
+  project,
+  url: repositoryUrl,
+  ref: "main",
+  label: "Source code",
+  position: 0,
+});
+
+yield* Multica.ProjectDirectory("Checkout", {
+  project,
+  daemonId,
+  localPath: "/srv/checkouts/roadmap",
+  executionMode: "worktree",
+});
+```
+
+Repositories also accept `defaultBranchHint`. Directories default to `"in_place"` execution. Both accept a display `label` and numeric `position`. For an existing directory with a separate legacy `resourceRef.label`, use `refLabel` to preserve that value.
+
+When converting an existing `ProjectResource`, keep its logical ID and project. Both constructors use the existing attachment provider and state. Use `ProjectResource.lookup({ projectId, id })` to look up either kind. The standalone client's `api(client).projects.create` also accepts `resources` for atomic creation.
+
+Use `archived: true` to archive a project and `false` to restore it. Multica pauses affected autopilots on archive. Destroying the project resource calls Multica's project deletion endpoint. Use `subscribed` for the deploying user's subscription. Removing a previously declared private-project member ID removes that person's membership unless they are the current human lead. Live progress, activity, search, membership lists, and the owner join action are available through the operation client.
+
+## Squad members and handoffs
+
+Declare the leader on the squad. Multica adds that agent to the roster. Declare a separate membership for each additional agent or human whose membership the stack should manage.
+
+```ts
+const squad = yield* Multica.Squad("ReleaseTeam", {
+  name: "Release team",
+  leader: coordinator,
+  instructions: "Review test results and the rollback plan before sign-off.",
+  handoffMode: "direct",
+});
+
+yield* Multica.SquadMember("Reviewer", { squad, agent: reviewer, role: "Review test results" });
+yield* Multica.SquadMember("ReleaseOwner", { squad, memberId: workspaceMemberUuid });
+```
+
+Use an agent resource or agent UUID for `agent`, and a human workspace member UUID for `memberId`. A membership declaration adopts an existing matching membership and manages its role. Removing the declaration removes that membership. Multica retains the current leader. Use one declaration per squad and member pair.
+
+The default handoff mode is `"leader"`, which routes member replies through the leader. Use `"direct"` to allow handoffs between members. The squad output includes `memberCount` and `memberPreview` when returned by the server. Query live status and briefings with `client.call("ListSquadMemberStatus", { params: { id } })` and `client.call("ListSquadBriefs", { params: { id } })`.
 
 ## Define skill content
 
@@ -69,9 +143,9 @@ File keys are paths relative to `SKILL.md`. Removing a file from the object remo
 
 GitHub and skills.sh use Multica's server-side refresh to download the bundle and record its source. The provider fetches when Alchemy reconciles the resource. An unchanged plan makes no upstream fetch. Multica's refresh requires the upstream skill name to be available in the workspace, and the provider applies the name and optional description from the stack after refresh. On the first deploy, the provider creates the skill before fetching its content so a retry can resume using the same skill ID.
 
-## Demo all eight providers
+## Demo the providers
 
-The [release demo stack](examples/all-providers.run.ts) creates a checklist skill and issue label, a coordinator agent that leads both a squad and a project, a review workflow with a squad handoff, a project issue, and an autopilot assigned to the squad. The stack returns all eight resource IDs.
+The [release demo stack](examples/all-providers.run.ts) creates a checklist skill and issue label, a coordinator agent that leads both a squad and a project, a reviewer agent and its squad membership, a review workflow with a squad handoff, a project, and an autopilot assigned to the squad. The stack returns the resource IDs.
 
 The demo looks up the existing Codex runtime in the workspace. If several match, select one from `multica runtime list --output json` and set `MULTICA_DEMO_RUNTIME_ID` to its UUID. Preview the stack from the repository root:
 
@@ -89,12 +163,19 @@ Multica calls a registered runner a runtime. Reference it directly in an agent d
 const runtime = Multica.Runtime.lookup({ name: "Build host", provider: "codex" });
 const agent = yield* Multica.Agent("Reviewer", {
   name: "Reviewer",
-  runtime,
-  model: "gpt-6.2-sol",
+  runtime: Multica.RuntimeModel.lookup({ runtime, id: "gpt-6.2-sol" }),
 });
 ```
 
-Use a model ID advertised by the selected runtime, or omit `model` to use its default.
+Choose the agent's `runtime` input according to how you want to select the model:
+
+| Runtime input | Selection |
+| --- | --- |
+| A runtime UUID or `Runtime.lookup(...)` | Use the runner's default model. |
+| `{ runtime, model: "custom-id" }` | Pin a model ID directly, including a manually configured model. |
+| `RuntimeModel.lookup({ runtime, id, provider? })` | Check the selected runner's catalog during deploy and use the matched model. The optional provider filter matches the catalog entry's provider. |
+
+A catalog lookup requires an online runner with model discovery support. A completed cached catalog can satisfy the lookup. A failed discovery or missing entry stops deployment. Existing declarations using a separate string `model` with a runtime UUID or runtime reference also work.
 
 Select by UUID (`{ id }`), exact display name (`{ name }`), provider (`{ provider }`), or both name and provider. The lookup reads the configured workspace and requires one matching runtime. Offline runtimes are eligible, so connectivity changes do not redirect an agent to another machine. Alchemy manages the agent and leaves the runner under its existing owner throughout deploy and destroy.
 

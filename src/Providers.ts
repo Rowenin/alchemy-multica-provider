@@ -1,22 +1,25 @@
+import { lookupRuntimeModel, type RuntimeModelSelector } from "./runtimeModel.ts";
 import {
   agentInput,
   autopilotInput,
-  issueInput,
   workflowInput,
-  projectInput,
-  squadInput,
+  type LabelAssignmentInputs,
+  type LabelAssignmentKey,
+  type ProjectResourceProps,
+  type MembershipKey,
+  type SquadMemberProps,
   type AgentProps,
   type AutopilotProps,
-  type IssueProps,
   type IssueWorkflowProps,
   type ProjectProps,
   type SquadProps,
 } from "./relationships.ts";
+import type { PropsInput } from "alchemy/Input";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Effect, Layer, Schema as S, Stream } from "effect";
-import { api, records, type LabelProps } from "./Api.ts";
+import { api, records, squadMemberRecord, type LabelProps } from "./Api.ts";
 import {
   Client,
   MulticaError,
@@ -25,6 +28,12 @@ import {
   type ClientOptions,
 } from "./Client.ts";
 import { lifecycle, mapInputs } from "./lifecycle.ts";
+import { projectLifecycle } from "./project.ts";
+import { labelAssignmentLifecycle } from "./labelAssignment.ts";
+import { attachmentLifecycle } from "./projectResource.ts";
+import { projectResourceRecord } from "./Api.ts";
+import { squadLifecycle } from "./squad.ts";
+import { memberLifecycle } from "./squadMember.ts";
 import { skillContent, skillLifecycle, type SkillResourceProps } from "./skill.ts";
 
 export type { InlineSkillProps, SkillResourceProps } from "./skill.ts";
@@ -78,29 +87,82 @@ export const LabelProvider = () =>
     }),
   );
 
-export type Issue = Managed<"Issue", IssueProps, "issue">;
-export const Issue = Resource<Issue>("Multica.Issue");
-export const IssueProvider = () =>
-  Provider.effect(
-    Issue,
-    Effect.gen(function* () {
-      const issues = api(yield* Client).issues;
-      return lifecycle(mapInputs(issues, issueInput), () => Stream.runCollect(issues.list()));
-    }),
-  );
+export type Issue = Resource<
+  "Multica.Issue", never, typeof records.issue.Type, never, Providers, { id: string }
+>;
+const issueReference = Resource<Issue>("Multica.Issue");
+export const Issue = { lookup: issueReference.lookup };
+const IssueLookupProvider = () => Provider.effect(issueReference, Client.use((client) => {
+  const readOnly = () => Effect.fail(new MulticaError({ message: "Use Issue.lookup to reference an existing issue." }));
+  return Effect.succeed({
+    lookup: ({ id }: { id: string }) => api(client).issues.get(id).pipe(
+      Effect.catchIf((error) => error.status === 404, () => Effect.undefined),
+    ),
+    reconcile: readOnly,
+    delete: readOnly,
+  });
+}));
+
+export type LabelAssignmentProps = { label: Label; resource: Agent | Skill | Issue };
+
+export type LabelAssignment = Resource<
+  "Multica.LabelAssignment", LabelAssignmentInputs, LabelAssignmentKey, never, Providers, LabelAssignmentKey
+>;
+const assignmentResource = Resource<LabelAssignment>("Multica.LabelAssignment");
+
+// Capture the target kind while Alchemy still exposes the reference's static Type.
+// Keep the stored inputs compatible with already-deployed assignments.
+export function LabelAssignment(id: string, { label, resource }: LabelAssignmentProps) {
+  switch (resource.Type) {
+    case "Multica.Agent": return assignmentResource(id, { label, agent: resource });
+    case "Multica.Skill": return assignmentResource(id, { label, skill: resource });
+    case "Multica.Issue": return assignmentResource(id, { label, issueId: resource.id });
+    default: throw new TypeError("A label can be assigned to a Multica agent, skill, or issue.");
+  }
+}
+LabelAssignment.lookup = assignmentResource.lookup;
+LabelAssignment.ref = assignmentResource.ref;
+
+export const LabelAssignmentProvider = () =>
+  Provider.effect(assignmentResource, Client.use((client) => Effect.succeed(labelAssignmentLifecycle(client))));
 
 export type Project = Managed<"Project", ProjectProps, "project">;
 export const Project = Resource<Project>("Multica.Project");
 export const ProjectProvider = () =>
   Provider.effect(
     Project,
-    Effect.gen(function* () {
-      const projects = api(yield* Client).projects;
-      return lifecycle(mapInputs(projects, projectInput), () =>
-        projects.listPage({ includeArchived: true }),
-      );
-    }),
+    Client.use((client) => Effect.succeed(projectLifecycle(client))),
   );
+
+export type ProjectResource = Resource<
+  "Multica.ProjectResource", ProjectResourceProps, typeof projectResourceRecord.Type,
+  never, Providers, { projectId: string; id: string }
+>;
+export const ProjectResource = Resource<ProjectResource>("Multica.ProjectResource");
+type AttachmentOptions = Pick<ProjectResourceProps, "project" | "label" | "position">;
+type AttachmentRef<Kind extends ProjectResourceProps["resourceType"]> =
+  Extract<ProjectResourceProps, { resourceType: Kind }>["resourceRef"];
+
+export type ProjectRepositoryProps = AttachmentOptions & AttachmentRef<"github_repo">;
+export function ProjectRepository(
+  id: string,
+  { project, label, position, ...resourceRef }: PropsInput<ProjectRepositoryProps>,
+) {
+  return ProjectResource(id, { project, label, position, resourceType: "github_repo", resourceRef });
+}
+
+export type ProjectDirectoryProps = AttachmentOptions &
+  Omit<AttachmentRef<"local_directory">, "label"> & { refLabel?: string };
+export function ProjectDirectory(
+  id: string,
+  { project, label, position, refLabel, ...directory }: PropsInput<ProjectDirectoryProps>,
+) {
+  const resourceRef = refLabel === undefined ? directory : { ...directory, label: refLabel };
+  return ProjectResource(id, { project, label, position, resourceType: "local_directory", resourceRef });
+}
+
+export const ProjectResourceProvider = () =>
+  Provider.effect(ProjectResource, Client.use((client) => Effect.succeed(attachmentLifecycle(client))));
 
 export type Skill = Managed<"Skill", SkillResourceProps, "skill">;
 export const Skill = Resource<Skill>("Multica.Skill")(skillContent);
@@ -128,11 +190,15 @@ export const Squad = Resource<Squad>("Multica.Squad");
 export const SquadProvider = () =>
   Provider.effect(
     Squad,
-    Effect.gen(function* () {
-      const squads = api(yield* Client).squads;
-      return lifecycle(mapInputs(squads, squadInput), () => squads.listPage());
-    }),
+    Client.use((client) => Effect.succeed(squadLifecycle(client))),
   );
+
+export type SquadMember = Resource<
+  "Multica.SquadMember", SquadMemberProps, typeof squadMemberRecord.Type, never, Providers, MembershipKey
+>;
+export const SquadMember = Resource<SquadMember>("Multica.SquadMember");
+export const SquadMemberProvider = () =>
+  Provider.effect(SquadMember, Client.use((client) => Effect.succeed(memberLifecycle(client))));
 
 export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
 export const Autopilot = Resource<Autopilot>("Multica.Autopilot");
@@ -219,32 +285,83 @@ export const RuntimeProvider = () =>
     }),
   );
 
+type RuntimeModelAttrs = { runtimeId: string; id: string };
+export type RuntimeModel = Resource<
+  "Multica.RuntimeModel",
+  never,
+  RuntimeModelAttrs,
+  never,
+  Providers,
+  RuntimeModelSelector
+>;
+const modelResource = Resource<RuntimeModel>("Multica.RuntimeModel");
+
+export const RuntimeModel = {
+  lookup: ({
+    runtime,
+    id,
+    provider,
+  }: {
+    runtime: Runtime | string;
+    id: string;
+    provider?: string;
+  }) =>
+    modelResource.lookup({
+      runtimeId: typeof runtime === "string" ? runtime : runtime.id,
+      id,
+      provider,
+    }),
+};
+
+export const RuntimeModelProvider = () =>
+  Provider.effect(
+    modelResource,
+    Effect.gen(function* () {
+      const client = yield* Client;
+      const readOnly = () =>
+        Effect.fail(new MulticaError({ message: "RuntimeModel is a read-only lookup." }));
+      return {
+        lookup: (selector) => lookupRuntimeModel(client, selector),
+        reconcile: readOnly,
+        delete: readOnly,
+      };
+    }),
+  );
+
 export const providers = (options?: ClientOptions) =>
   Layer.effect(
     Providers,
     Provider.collection([
       Agent,
       Autopilot,
-      Issue,
       IssueWorkflow,
       Label,
+      assignmentResource,
+      issueReference,
       Project,
+      ProjectResource,
       Skill,
       Squad,
+      SquadMember,
       runtimeResource,
+      modelResource,
     ]),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
         AgentProvider(),
         AutopilotProvider(),
-        IssueProvider(),
         IssueWorkflowProvider(),
         LabelProvider(),
+        LabelAssignmentProvider(),
+        IssueLookupProvider(),
         ProjectProvider(),
+        ProjectResourceProvider(),
         SkillProvider(),
         SquadProvider(),
+        SquadMemberProvider(),
         RuntimeProvider(),
+        RuntimeModelProvider(),
       ),
     ),
     Layer.provideMerge(

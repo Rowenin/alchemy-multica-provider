@@ -27,13 +27,23 @@ export default Alchemy.Stack(
     });
     const agent = yield* Multica.Agent("Coordinator", {
       name: "Alchemy release coordinator",
-      runtime,
-      model: "gpt-6.2-sol",
+      runtime: Multica.RuntimeModel.lookup({ runtime, id: "gpt-6.2-sol" }),
       instructions: "Review release readiness and summarize any blockers for the release owner.",
     });
     const squad = yield* Multica.Squad("ReleaseTeam", {
       name: "Alchemy release team",
       leader: agent,
+      instructions: "Have the reviewer check the release notes before sign-off.",
+      handoffMode: "direct",
+    });
+    const reviewer = yield* Multica.Agent("Reviewer", {
+      name: "Alchemy release reviewer",
+      runtime: Multica.RuntimeModel.lookup({ runtime, id: "gpt-6.2-sol" }),
+    });
+    const membership = yield* Multica.SquadMember("ReleaseReviewer", {
+      squad,
+      agent: reviewer,
+      role: "Verify test results and rollback steps.",
     });
     const workflow = yield* Multica.IssueWorkflow("ReleaseReview", {
       name: "Alchemy release review",
@@ -49,11 +59,7 @@ export default Alchemy.Stack(
       title: "Alchemy release demo",
       status: "planned",
       lead: agent,
-    });
-    const issue = yield* Multica.Issue("ReleaseNotes", {
-      title: "Review the release notes",
-      project,
-      priority: "medium",
+      workflow,
     });
     const autopilot = yield* Multica.Autopilot("ReadinessCheck", {
       title: "Alchemy release readiness check",
@@ -67,9 +73,10 @@ export default Alchemy.Stack(
       labelId: label.id,
       agentId: agent.id,
       squadId: squad.id,
+      membershipId: membership.id,
+      reviewerId: reviewer.id,
       workflowId: workflow.id,
       projectId: project.id,
-      issueId: issue.id,
       autopilotId: autopilot.id,
     };
   }),

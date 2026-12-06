@@ -40,10 +40,10 @@ export function lifecycle<P extends { description?: string }, T extends Identifi
   operations: Operations<P, T>,
   list: () => Result<readonly T[]>,
   owns?: (record: T, instanceId: string) => boolean,
+  active: (record: T) => boolean = (record) => !record.archivedAt,
 ) {
   // Multica assigns the UUID. Alchemy persists its instance ID before create,
   // so a retry can recover the UUID if the original HTTP response was lost.
-  const active = (record: T) => !record.archivedAt;
   const lookup = ({ id }: { id: string }) =>
     missing(operations.get(id)).pipe(
       Effect.map((record) => (record && active(record) ? record : undefined)),

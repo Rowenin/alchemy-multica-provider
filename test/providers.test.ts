@@ -19,10 +19,14 @@ test("registered providers include every managed resource", async () => {
       "Issue",
       "IssueWorkflow",
       "Label",
+      "LabelAssignment",
       "Project",
+      "ProjectResource",
       "Runtime",
+      "RuntimeModel",
       "Skill",
       "Squad",
+      "SquadMember",
     ].map((name) => "Multica." + name),
   );
 });

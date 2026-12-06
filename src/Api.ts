@@ -9,18 +9,28 @@ export interface LabelProps {
   description?: string;
   resourceType?: "issue" | "skill" | "agent";
 }
+export type ProjectAttachment = {
+  label?: string | null;
+  position?: number;
+} & (
+  | { resourceType: "github_repo"; resourceRef: { url: string; ref?: string; defaultBranchHint?: string } }
+  | { resourceType: "local_directory"; resourceRef: {
+      localPath: string; daemonId: string; label?: string; executionMode?: "in_place" | "worktree"
+    } }
+);
+
 export interface ProjectInput {
   title: string;
   description?: string;
-  icon?: string;
+  icon?: string | null;
   visibility?: "private" | "workspace";
   memberIds?: string[];
   status?: "planned" | "in_progress" | "paused" | "completed" | "cancelled";
   priority?: Priority;
-  leadType?: "member" | "agent";
-  leadId?: string;
-  startDate?: string;
-  dueDate?: string;
+  leadType?: "member" | "agent" | null;
+  leadId?: string | null;
+  startDate?: string | null;
+  dueDate?: string | null;
 }
 export interface IssueInput {
   title: string;
@@ -56,6 +66,10 @@ export interface SquadInput {
   leaderId: string;
   description?: string;
   avatarUrl?: string;
+}
+export interface SquadSettings {
+  instructions?: string;
+  handoffMode?: "leader" | "direct";
 }
 export interface SkillProps {
   name: string;
@@ -111,8 +125,31 @@ function recordSchema<const F extends S.Struct.Fields>(fields: F) {
   return S.Struct(fields).pipe(S.encodeKeys(keys as { [K in keyof F]: string }));
 }
 
+const memberFields = {
+  memberType: S.Literals(["member", "agent"]),
+  memberId: S.String,
+  role: S.String,
+};
+export const squadMemberRecord = recordSchema({
+  ...memberFields, id: S.NonEmptyString, squadId: S.String, createdAt: S.String,
+});
+
+export const projectResourceRecord = recordSchema({
+  ...identity, projectId: S.String, resourceType: S.Literals(["github_repo", "local_directory"]),
+  resourceRef: S.Union([
+    recordSchema({ url: S.String, ref: S.optional(S.String), defaultBranchHint: S.optional(S.String) }),
+    recordSchema({ daemonId: S.String, localPath: S.String, label: S.optional(S.String),
+      executionMode: S.optional(S.Literals(["in_place", "worktree"])) }),
+  ]),
+  label: optionalText, position: S.Number, createdBy: optionalText,
+});
+
+const labelRecord = recordSchema({
+  ...named, color: S.String, resourceType: S.optional(S.String), usageCount: S.optional(S.Number),
+});
+
 export const records = {
-  label: recordSchema({ ...named, color: S.String, resourceType: S.optional(S.String) }),
+  label: labelRecord,
   agent: recordSchema({
     ...named,
     ...archived,
@@ -126,11 +163,31 @@ export const records = {
     ...named,
     ...archived,
     leaderId: S.String,
+    handoffMode: S.optional(S.Literals(["leader", "direct"])),
+    memberCount: S.optional(S.Number),
+    memberPreview: S.optional(S.NullOr(S.Array(recordSchema(memberFields)))),
+    creatorId: S.optional(S.String),
+    archivedBy: optionalText,
     instructions: optionalText,
     avatarUrl: optionalText,
   }),
   project: recordSchema({
     ...titled,
+    ...archived,
+    archivedByType: optionalText,
+    archivedById: optionalText,
+    creatorId: optionalText,
+    creatorType: optionalText,
+    icon: optionalText,
+    leadType: optionalText,
+    lastActivityAt: optionalText,
+    issueCount: S.optional(S.Number),
+    doneCount: S.optional(S.Number),
+    resourceCount: S.optional(S.Number),
+    progress: S.optional(S.Struct({
+      unit: S.String, scope: S.Number, completed: S.Number, started: S.Number,
+      unstarted: S.Number, cancelled: S.Number, percent: S.Number,
+    })),
     status: S.String,
     priority: S.String,
     visibility: optionalText,
@@ -141,6 +198,7 @@ export const records = {
   }),
   issue: recordSchema({
     ...titled,
+    labels: S.optional(S.Array(labelRecord)),
     identifier: S.String,
     status: S.String,
     priority: S.String,
@@ -180,12 +238,13 @@ const decode = <T>(schema: S.Decoder<T>, data: unknown, path: string) =>
     ),
   );
 
-function wireFields(fields: object): Record<string, unknown> {
+export function wireFields(fields: object): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(fields).map(([key, value]) => {
       // These arrays contain Multica request objects. config and runtimeConfig
       // contain caller-defined keys, which must reach the server verbatim.
-      if (Array.isArray(value) && ["steps", "subscribers", "invocationTargets"].includes(key)) {
+      if (key === "resourceRef" && value) return [wireKey(key), wireFields(value)];
+      if (Array.isArray(value) && ["steps", "subscribers", "invocationTargets", "resources"].includes(key)) {
         return [wireKey(key), value.map(wireFields)];
       }
       return [wireKey(key), value];
@@ -266,14 +325,14 @@ export const api = (client: Http) => ({
   agents: collection<AgentInput>()(client, "/api/agents", records.agent, { archive: true }),
   squads: collection<
     SquadInput,
-    Partial<SquadInput> & { instructions?: string; handoffMode?: "leader" | "direct" }
+    Partial<SquadInput> & SquadSettings
   >()(client, "/api/squads", records.squad),
-  issues: collection<IssueInput>()(client, "/api/issues", records.issue, {
+  issues: collection<IssueInput & { labelIds?: string[] }, Partial<IssueInput>>()(client, "/api/issues", records.issue, {
     listKey: "issues",
     pageSize: 100,
   }),
-  projects: collection<ProjectInput>()(client, "/api/projects", records.project, {
-    listKey: "projects",
+  projects: collection<ProjectInput & { workflowId?: string | null; resources?: ProjectAttachment[] }, Partial<ProjectInput>>()(client, "/api/projects", records.project, {
+    listKey: "projects", pageSize: 100,
   }),
   skills: collection<SkillProps, Partial<SkillProps> & { base_revision?: number }>()(
     client,

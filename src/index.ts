@@ -5,8 +5,10 @@ export { routes } from "./routes.ts";
 export type {
   AgentProps,
   AutopilotProps,
-  IssueProps,
   IssueWorkflowProps,
+  LabelAssignmentKey,
   ProjectProps,
+  ProjectResourceProps,
   SquadProps,
+  SquadMemberProps,
 } from "./relationships.ts";
