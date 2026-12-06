@@ -21,9 +21,29 @@ Store a Multica personal access token in an Alchemy profile:
 alchemy profile edit --add Multica
 ```
 
-The profile holds the token, an optional server URL (default `https://api.multica.ai`) and an optional workspace UUID. HTTP, HTTPS, ports, and reverse-proxy path prefixes are supported. In CI, or whenever they are set, `MULTICA_TOKEN`, `MULTICA_SERVER_URL` and `MULTICA_WORKSPACE_ID` take precedence over the profile. To configure a stack in code, pass `{ token, serverUrl, workspaceId }` to `providers()`. The token can be an Effect `Redacted<string>`.
+The profile holds the token, an optional server URL (default `https://api.multica.ai`) and an optional workspace UUID. HTTP, HTTPS, ports, and reverse-proxy path prefixes are supported. In CI, or whenever they are set, `MULTICA_TOKEN`, `MULTICA_SERVER_URL` and `MULTICA_WORKSPACE_ID` take precedence over the profile. `providers()` also takes `{ token, serverUrl, workspace }`. Every field is optional, and one left out falls back to the environment and then the profile. The token can be a string, an Effect `Redacted<string>` or a `Config`.
 
 The provider selects the workspace automatically when the token can see exactly one. Credentials and the workspace are resolved on the first API call, so building the providers layer makes no request.
+
+### Deploy stages into different workspaces
+
+Set `workspace` to a UUID, `{ id }`, `{ slug }` or `{ name }`, or to a function of the stage. `Multica.byStage` covers the common case, and `default` applies to every stage without its own entry:
+
+```ts
+Multica.providers({
+  workspace: Multica.byStage({
+    prod: { slug: "acme" },
+    default: { slug: "sandbox" },
+  }),
+});
+```
+
+A slug or name must match exactly one workspace the token can see. Each run logs its target, for example `Multica: stage live_jdoe → workspace "Sandbox" (sandbox)`. Two checks keep a stage in its workspace:
+
+- A workspace set in code must agree with `MULTICA_WORKSPACE_ID` when that is set, so a `.env` pointing at production fails the deploy instead of overriding the code.
+- A stage stays in the workspace its resources were deployed into. When the selection resolves to another workspace, the provider fails instead of creating every resource again there. To move a stage, destroy it, then deploy it to the new workspace.
+
+`workspaceId` still works as `workspace: { id }`, and is deprecated.
 
 ```ts
 import * as Alchemy from "alchemy";
@@ -409,7 +429,7 @@ const read = Effect.gen(function* () {
 await Effect.runPromise(read.pipe(Effect.provide(clientLayer())));
 ```
 
-`clientLayer()` resolves credentials like `providers()` does. Use `makeClient({ token, serverUrl, workspaceId })` when you already have the settings; `resolveWorkspace(client)` selects the only visible workspace for such a client. A client can call user-scoped endpoints such as `ListWorkspaces` with a token alone. `client.workspace` resolves the selected workspace ID, and `client.withWorkspace(id)` selects another one.
+`clientLayer()` takes the same options and resolves credentials like `providers()` does. Use `makeClient({ token, serverUrl, workspaceId })` when you already have the settings; `resolveWorkspace(client)` selects the only visible workspace for such a client. A client can call user-scoped endpoints such as `ListWorkspaces` with a token alone. `client.workspace` resolves the selected workspace ID, and `client.withWorkspace(id)` selects another one.
 
 - `api(client)` provides typed create, get, update, remove, listPage, and streaming list operations for the eight managed resource families. These decode the resource attributes used by the provider.
 - `client.call("GetIssue", { params: { id } })` returns the full JSON response as `unknown`. Operation names and path parameters come from Multica's Go router. `callAs(schema)` validates and types the response.

@@ -64,13 +64,14 @@ test("raw calls preserve multipart bodies and binary responses", async () => {
 });
 
 test("workspace discovery selects only an unambiguous workspace", async () => {
-  const client = makeClient({ token: "test", fetch: async () => Response.json([{ id: "one" }]) });
+  const one = { id: "one", name: "One", slug: "one" };
+  const client = makeClient({ token: "test", fetch: async () => Response.json([one]) });
   expect((await run(resolveWorkspace(client))).workspaceId).toBe("one");
   const multiple = makeClient({
     token: "test",
-    fetch: async () => Response.json([{ id: "one" }, { id: "two" }]),
+    fetch: async () => Response.json([one, { id: "two", name: "Two", slug: "two" }]),
   });
-  expect((await run(Effect.flip(resolveWorkspace(multiple)))).message).toContain("2 visible");
+  expect((await run(Effect.flip(resolveWorkspace(multiple)))).message).toContain("can see 2 workspaces");
 });
 
 test("issue stream follows offset pagination across a full page", async () => {

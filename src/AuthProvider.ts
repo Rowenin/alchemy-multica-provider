@@ -41,7 +41,7 @@ const multicaAuth = makeStoredAuthProvider<MulticaResolvedCredentials>({
     },
     {
       name: "workspaceId",
-      label: "Workspace ID (needed when the token can see several workspaces)",
+      label: "Workspace ID (needed when the token can see several workspaces and the stack sets none)",
       optional: true,
     },
   ],
@@ -66,7 +66,7 @@ const multicaAuth = makeStoredAuthProvider<MulticaResolvedCredentials>({
     {
       name: "MULTICA_WORKSPACE_ID",
       required: false,
-      description: "Workspace UUID; required when the token can see several workspaces.",
+      description: "Workspace UUID; required when the token can see several workspaces and the stack sets none. A workspace set in code must match it.",
     },
   ],
 });

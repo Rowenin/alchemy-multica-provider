@@ -24,3 +24,5 @@ export type { IssueViewQuery } from "./issueViewQuery.ts";
 export type { ProjectMemberProps, ProjectMemberKey } from "./projectMember.ts";
 export type { WorkspaceMemberSelector } from "./workspaceMember.ts";
 export type { SystemWakeupProps } from "./systemWakeup.ts";
+export { byStage } from "./workspace.ts";
+export type { WorkspaceInput, WorkspaceSelector } from "./workspace.ts";

@@ -15,7 +15,7 @@ export const makeLive = () =>
     providers: Multica.providers({
       token: Redacted.make(env.MULTICA_TEST_TOKEN ?? "unset"),
       serverUrl: env.MULTICA_TEST_SERVER_URL || undefined,
-      workspaceId: env.MULTICA_TEST_WORKSPACE_ID ?? "unset",
+      workspace: { id: env.MULTICA_TEST_WORKSPACE_ID ?? "unset" },
     }),
   });
 

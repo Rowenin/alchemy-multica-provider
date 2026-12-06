@@ -1,5 +1,9 @@
 import { lazyCredentials } from "alchemy/Auth/Resolve";
-import { Context, Data, Effect, Layer, Redacted, Schema } from "effect";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import { State } from "alchemy/State";
+import { Config, Context, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { pinnedWorkspace, selectWorkspace, workspaceRecord, type Workspace, type WorkspaceInput, type WorkspaceSelector } from "./workspace.ts";
 import {
   DEFAULT_SERVER_URL,
   MULTICA_AUTH_PROVIDER_NAME,
@@ -10,7 +14,8 @@ export { DEFAULT_SERVER_URL };
 import { routes } from "./routes.ts";
 
 
-export interface ClientOptions {
+/** Settings for a client built directly with {@link makeClient}. */
+export interface MakeClientOptions {
   token: Redacted.Redacted<string> | string;
   serverUrl?: string;
   workspaceId?: string;
@@ -19,12 +24,35 @@ export interface ClientOptions {
   fetch?: (input: URL, init: RequestInit) => Promise<Response>;
 }
 
-export class MulticaError extends Data.TaggedError("MulticaError")<{
-  message: string;
-  status?: number;
-  retryAfter?: string;
-  body?: unknown;
-}> {}
+/**
+ * Options for `providers()` and `clientLayer()`. Every field is optional; one left
+ * out falls back to `MULTICA_TOKEN`, `MULTICA_SERVER_URL` and `MULTICA_WORKSPACE_ID`,
+ * then the Alchemy profile.
+ */
+export interface ClientOptions {
+  /** Defaults to `MULTICA_TOKEN`, then the profile. */
+  token?: Redacted.Redacted<string> | string | Config.Config<Redacted.Redacted<string>>;
+  /** Defaults to `MULTICA_SERVER_URL`, then the profile, then `https://api.multica.ai`. */
+  serverUrl?: string | Config.Config<string>;
+  /**
+   * The workspace this stack deploys into: a UUID, `{ id }`, `{ slug }` or `{ name }`,
+   * or a function of the stage such as {@link byStage}. It must agree with
+   * `MULTICA_WORKSPACE_ID` when that is set.
+   */
+  workspace?: WorkspaceInput;
+  /** @deprecated Use `workspace: { id }`. */
+  workspaceId?: string;
+  /** Number of retries for transient GET and HEAD failures. Defaults to two. */
+  readRetries?: number;
+  fetch?: (input: URL, init: RequestInit) => Promise<Response>;
+}
+
+/** Options for `providers()`. */
+export type MulticaProviderOptions = ClientOptions;
+
+import { MulticaError } from "./MulticaError.ts";
+
+export { MulticaError };
 
 type Scalar = string | number | boolean;
 export interface RequestOptions {
@@ -63,11 +91,11 @@ interface Settings {
   base: URL;
   token: Redacted.Redacted<string>;
   workspaceId?: string;
-  send: NonNullable<ClientOptions["fetch"]>;
+  send: NonNullable<MakeClientOptions["fetch"]>;
   retries: number;
 }
 
-const settingsOf = (options: ClientOptions): Settings => {
+const settingsOf = (options: MakeClientOptions): Settings => {
   const base = new URL(options.serverUrl ?? DEFAULT_SERVER_URL);
   if (
     !["https:", "http:"].includes(base.protocol) ||
@@ -97,7 +125,7 @@ const invalidSettings = (error: unknown) =>
     message: error instanceof Error ? error.message : "Invalid client settings",
   });
 
-export const makeClient = (options: ClientOptions): MulticaClient =>
+export const makeClient = (options: MakeClientOptions): MulticaClient =>
   build(Effect.succeed(settingsOf(options)), options.workspaceId);
 
 function build(resolved: Effect.Effect<Settings, MulticaError>, workspaceId?: string): MulticaClient {
@@ -291,32 +319,28 @@ function build(resolved: Effect.Effect<Settings, MulticaError>, workspaceId?: st
 }
 
 
-const workspaces = Schema.Array(Schema.Struct({ id: Schema.NonEmptyString }));
-const pickWorkspace = (visible: readonly { id: string }[]) =>
-  visible.length === 1
-    ? Effect.succeed(visible[0]!.id)
-    : Effect.fail(
-        new MulticaError({
-          message:
-            "Set MULTICA_WORKSPACE_ID or workspaceId to select a workspace (" +
-            visible.length +
-            " visible)",
-        }),
-      );
+const workspaces = Schema.Array(workspaceRecord);
+
+/** Where the client connects, and the checks the selected workspace must pass. */
+export interface ClientTarget {
+  options: MakeClientOptions;
+  selector?: unknown;
+  verify?: (workspace: Workspace) => Effect.Effect<void, MulticaError>;
+}
 
 /**
- * A client that resolves its settings on first use and selects the only visible
- * workspace when none is configured. Building it makes no request.
+ * A client that resolves its settings and workspace on first use. Building it
+ * makes no request.
  */
-export const deferredClient = (options: Effect.Effect<ClientOptions, MulticaError>) => {
+export const deferredClient = (target: Effect.Effect<ClientTarget, MulticaError>) => {
   let cached: Settings | undefined;
   const resolve = Effect.gen(function* () {
-    const settings = yield* Effect.flatMap(options, (value) =>
-      Effect.try({ try: () => settingsOf(value), catch: invalidSettings }),
-    );
-    if (settings.workspaceId) return settings;
+    const { options, selector, verify } = yield* target;
+    const settings = yield* Effect.try({ try: () => settingsOf(options), catch: invalidSettings });
     const visible = yield* build(Effect.succeed(settings)).callAs(workspaces)("ListWorkspaces");
-    return { ...settings, workspaceId: yield* pickWorkspace(visible) };
+    const workspace = yield* selectWorkspace(visible, selector);
+    if (verify) yield* verify(workspace);
+    return { ...settings, workspaceId: workspace.id };
   });
   return build(
     Effect.suspend(() =>
@@ -325,30 +349,101 @@ export const deferredClient = (options: Effect.Effect<ClientOptions, MulticaErro
   );
 };
 
+/** Selects the client's only visible workspace when it has none. */
 export const resolveWorkspace = (client: MulticaClient) =>
   Effect.gen(function* () {
     if (client.workspaceId) return client;
     const visible = yield* client.callAs(workspaces)("ListWorkspaces");
-    return client.withWorkspace(yield* pickWorkspace(visible));
+    return client.withWorkspace((yield* selectWorkspace(visible, undefined)).id);
   });
 
 export class Client extends Context.Service<Client, MulticaClient>()(
   "Multica.Client",
 ) {}
 
+const fromConfig = <A>(value: A | Config.Config<A>) =>
+  Config.isConfig(value)
+    ? Effect.mapError(value as Config.Config<A>, (error) => new MulticaError({ message: "Multica: could not read config: " + error.message }))
+    : Effect.succeed(value as A);
+
+const label = (workspace: Workspace) => `workspace "${workspace.name}" (${workspace.slug})`;
+
 /**
- * The Multica client service. Credentials come from, in order: `options`;
- * `MULTICA_TOKEN`, `MULTICA_SERVER_URL`, and `MULTICA_WORKSPACE_ID` in the
- * environment or `.env`; then the selected Alchemy profile
- * (`alchemy profile edit --add Multica`). Building the layer makes no request.
+ * The Multica client service. Each option left out of `options` falls back to
+ * `MULTICA_TOKEN`, `MULTICA_SERVER_URL` and `MULTICA_WORKSPACE_ID` in the
+ * environment or `.env`, then the selected Alchemy profile
+ * (`alchemy profile edit --add Multica`). Inside a stack, the selected workspace
+ * is logged and must match the one the stage's resources were deployed into.
+ * Building the layer makes no request.
  */
-export const clientLayer = (options?: ClientOptions) =>
+export const clientLayer = (options: ClientOptions = {}) =>
   Layer.effect(
     Client,
-    options
-      ? Effect.succeed(deferredClient(Effect.succeed(options)))
-      : lazyCredentials<MulticaResolvedCredentials, MulticaError>()(
-          MULTICA_AUTH_PROVIDER_NAME,
-          (credentials): ClientOptions => credentials,
-        ).pipe(Effect.map(deferredClient)),
+    Effect.gen(function* () {
+      const stack = Option.getOrUndefined(yield* Effect.serviceOption(Stack));
+      const stage = Option.getOrUndefined(yield* Effect.serviceOption(Stage)) ?? stack?.stage;
+      const state = Option.getOrUndefined(yield* Effect.serviceOption(State));
+      const environmentWorkspace = yield* Config.option(Config.String("MULTICA_WORKSPACE_ID")).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      const credentials = yield* lazyCredentials<MulticaResolvedCredentials, MulticaError>()(
+        MULTICA_AUTH_PROVIDER_NAME,
+        (resolved) => resolved,
+      );
+      const chosen = Effect.gen(function* () {
+        const input = options.workspace ?? (options.workspaceId === undefined ? undefined : { id: options.workspaceId });
+        if (typeof input !== "function") return input;
+        if (stage === undefined)
+          return yield* new MulticaError({ message: "Multica: a workspace function needs a stage; run it inside a stack." });
+        const picked = input(stage);
+        return Effect.isEffect(picked)
+          ? yield* (picked as Effect.Effect<WorkspaceSelector, unknown>).pipe(
+              Effect.mapError((error) =>
+                error instanceof MulticaError
+                  ? error
+                  : new MulticaError({ message: "Multica: the workspace function failed", body: error }),
+              ),
+            )
+          : picked;
+      });
+      const verify = (fromCode: boolean) => (workspace: Workspace) =>
+        Effect.gen(function* () {
+          const target = (stage === undefined ? "Multica: " : `Multica: stage ${stage} → `) + label(workspace);
+          if (fromCode && environmentWorkspace !== undefined && environmentWorkspace !== workspace.id)
+            return yield* new MulticaError({
+              message: `${target} is set in code, but MULTICA_WORKSPACE_ID is ${environmentWorkspace}. Unset MULTICA_WORKSPACE_ID or make it select the same workspace.`,
+            });
+          if (state && stack) {
+            const service = yield* state;
+            const pinned = yield* pinnedWorkspace(service, stack.name, stack.stage).pipe(
+              Effect.mapError((error) => new MulticaError({ message: "Multica: could not read the stage's state: " + error.message })),
+            );
+            if (pinned && pinned.workspaceId !== workspace.id)
+              return yield* new MulticaError({
+                message: `${target} (${workspace.id}), but this stage's resources, such as ${pinned.fqn}, are in workspace ${pinned.workspaceId}. Select that workspace again, or destroy the stage before moving it.`,
+              });
+          }
+          yield* Effect.logInfo(target);
+        });
+      return deferredClient(
+        Effect.gen(function* () {
+          const token = options.token === undefined ? undefined : yield* fromConfig(options.token);
+          const base = token === undefined ? yield* credentials : yield* credentials.pipe(Effect.orElseSucceed(() => undefined));
+          const serverUrl = options.serverUrl === undefined ? base?.serverUrl : yield* fromConfig(options.serverUrl);
+          const fromCode = yield* chosen;
+          const fallback = base?.workspaceId === undefined ? undefined : { id: base.workspaceId };
+          return {
+            options: {
+              token: token ?? base!.token,
+              serverUrl,
+              readRetries: options.readRetries,
+              fetch: options.fetch,
+            },
+            selector: fromCode ?? fallback,
+            verify: verify(fromCode !== undefined),
+          };
+        }),
+      );
+    }),
   );

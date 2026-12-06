@@ -285,6 +285,7 @@ test("runtime lookup resolves visible runners by ID, display name or provider an
           workspaceId: "test",
           fetch: async (url, init) => {
             expect(init.method).toBe("GET");
+            if (url.pathname === "/api/workspaces") return Response.json([{ id: "test", name: "Test", slug: "test" }]);
             expect(url.pathname).toBe("/api/runtimes");
             return Response.json(runtimes);
           },
