@@ -2,6 +2,8 @@ export * from "./Api.ts";
 export * from "./Client.ts";
 export * from "./Providers.ts";
 export { routes } from "./routes.ts";
+export { prompt } from "./prompt.ts";
+export type { Prompt, Prose, Mention, Mentionable } from "./prompt.ts";
 export type {
   AgentProps,
   AgentSkillProps,

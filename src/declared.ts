@@ -3,12 +3,15 @@ import type { Input } from "alchemy/Input";
 import type { Output } from "alchemy/Output";
 import type { Effect, Redacted } from "effect";
 import type { Providers } from "./Providers.ts";
+import type { Prompt } from "./prompt.ts";
 
 type Leaf = string | number | boolean | bigint | symbol | null | undefined | Redacted.Redacted<any> | Uint8Array | Date |
   ((...args: any[]) => any) | Output<any>;
 
 /** A value, or the unyielded declaration of a resource that has it, at any depth. */
-export type Declared<T> = T extends Leaf
+export type Declared<T> = T extends string
+  ? "~prose" extends keyof T ? T | Prompt | Output<string> : T
+  : T extends Leaf
   ? T
   : T extends { readonly Type: string }
     ? T | Effect.Effect<T, never, Providers>
