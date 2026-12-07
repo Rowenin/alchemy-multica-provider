@@ -590,4 +590,9 @@ export const routes = {
   UploadFile: ["POST", "/api/upload-file"],
   UpsertClientUsage: ["POST", "/api/client-usage"],
   UpsertSkillFile: ["PUT", "/api/skills/{id}/files"],
+  "projectfolder.Create": ["POST", "/api/project-folders"],
+  "projectfolder.Delete": ["DELETE", "/api/project-folders/{id}"],
+  "projectfolder.File": ["POST", "/api/project-folders/file"],
+  "projectfolder.List": ["GET", "/api/project-folders"],
+  "projectfolder.Rename": ["PATCH", "/api/project-folders/{id}"],
 } as const;

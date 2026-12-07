@@ -342,6 +342,28 @@ export const projectMemberRecord = recordSchema({
   avatarUrl: optionalText, addedBy: optionalText, createdAt: S.String, workspaceRole: S.optional(S.String),
 });
 
+export const quickActionRecord = recordSchema({
+  ...identity, name: S.String, description: S.String, prompt: S.String,
+  assigneeType: S.Literals(["", "agent", "squad"]), assigneeId: S.String,
+  visibility: S.Literals(["public", "private"]), status: S.Literals(["active", "archived"]),
+  lastUsedAt: optionalText, useCount: S.Number, createdById: S.String,
+  targetName: S.optional(S.String), targetPublic: S.optional(S.Boolean), targetMissing: S.optional(S.Boolean),
+});
+
+export const quickActionCommentRecord = recordSchema({
+  id: S.NonEmptyString, issueId: S.String, authorType: S.String, authorId: S.String,
+  content: S.String, createdAt: S.String,
+});
+
+export const projectFolderRecord = recordSchema({
+  ...identity, name: S.String, creatorType: optionalText, creatorId: optionalText,
+});
+
+export const projectFolderListing = recordSchema({
+  folders: S.Array(projectFolderRecord),
+  filed: S.Array(recordSchema({ projectId: S.String, folderId: S.String })),
+});
+
 export const squadMemberRecord = recordSchema({
   ...memberFields, id: S.NonEmptyString, squadId: S.String, createdAt: S.String,
 });

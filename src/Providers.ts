@@ -23,7 +23,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { declarable, type Declared, type DeclaredProps } from "./declared.ts";
 import { Effect, Layer, Schema as S, Stream } from "effect";
-import { api, records, projectMemberRecord, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
+import { api, records, projectFolderRecord, quickActionRecord, projectMemberRecord, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
 import {
   Client,
   MulticaError,
@@ -39,6 +39,8 @@ import { runtimeProfileLifecycle, runtimeSettingsLifecycle, type RuntimeSettings
 import { lookupWorkspaceMember, type WorkspaceMemberSelector } from "./workspaceMember.ts";
 import { projectMemberLifecycle, type ProjectMemberKey, type ProjectMemberProps } from "./projectMember.ts";
 import { projectLifecycle } from "./project.ts";
+import { quickActionLifecycle, type QuickActionProps } from "./quickAction.ts";
+import { projectFolderLifecycle, type ProjectFolderProps, type ProjectFolderSelector } from "./projectFolder.ts";
 import { labelAssignmentLifecycle } from "./labelAssignment.ts";
 import { attachmentLifecycle } from "./projectResource.ts";
 import { autopilotLifecycle, scheduleTriggerLifecycle, webhookTriggerLifecycle, collaboratorLifecycle, type AutopilotCollaboratorKey, type AutopilotCollaboratorProps, type AutopilotScheduleTriggerProps, scheduleCronFields, type ScheduleTriggerInputs, type AutopilotWebhookTriggerProps } from "./autopilot.ts";
@@ -296,10 +298,14 @@ export type Project = Managed<"Project", ProjectProps, "project">;
  * });
  * ```
  *
- * ### Archiving
- * **Example:** Archive a project without deleting it
+ * ### Folders
+ * `folder` files the project in a `ProjectFolder`. Removing it, or setting
+ * `null`, moves the project out of its folder.
+ *
+ * **Example:** Project in a folder
  * ```typescript
- * const project = yield* Multica.Project("Legacy", { title: "Legacy", archived: true });
+ * const Planning = Multica.ProjectFolder("Planning", { name: "Planning" });
+ * yield* Multica.Project("Roadmap", { title: "Roadmap", folder: Planning });
  * ```
  *
  * @resource
@@ -317,6 +323,92 @@ export const ProjectProvider = () =>
       }),
     ),
   );
+
+export type QuickAction = Resource<
+  "Multica.QuickAction", QuickActionProps, typeof quickActionRecord.Type, never, Providers, { id: string }
+>;
+/**
+ * A quick action: a saved prompt that members run on an issue from its sidebar
+ * or with `/`. Running it posts the prompt as a comment that mentions the
+ * `assignee`, which starts that agent or squad on the issue.
+ *
+ * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
+ * action's `description` to find it again after a lost create response. That
+ * leaves 148 of the description's 200 characters. Destroying the resource
+ * deletes the action. Archiving is left to the Multica UI, and Alchemy keeps an
+ * action's archived status as it finds it.
+ *
+ * :::caution
+ * A `public` action needs a workspace owner or admin token, and an assignee that
+ * every member may invoke. Multica allows 30 active actions per workspace.
+ * :::
+ *
+ * ### Creating a quick action
+ * **Example:** Ask an agent to review
+ * ```typescript
+ * const Reviewer = Multica.Agent("Reviewer", { name: "Reviewer", runtimeId });
+ * yield* Multica.QuickAction("Review", {
+ *   name: "Review",
+ *   description: "Review the linked pull request",
+ *   prompt: "Review the pull request linked in this issue and list blocking problems first.",
+ *   assignee: Reviewer,
+ * });
+ * ```
+ *
+ * **Example:** Private action for the token's user
+ * ```typescript
+ * yield* Multica.QuickAction("Triage", {
+ *   name: "Triage",
+ *   prompt: "Label this issue and set its priority.",
+ *   assignee: TriageSquad,
+ *   visibility: "private",
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
+export const QuickAction = declarable<QuickAction>()(Resource<QuickAction>("Multica.QuickAction"));
+export const QuickActionProvider = () =>
+  Provider.effect(QuickAction, Client.use((client) => Effect.succeed(quickActionLifecycle(client))));
+
+export type ProjectFolder = Resource<
+  "Multica.ProjectFolder", ProjectFolderProps, typeof projectFolderRecord.Type, never, Providers, ProjectFolderSelector
+>;
+/**
+ * A workspace folder that groups projects one level deep. File a project in it
+ * with the project's `folder` prop. Folders do not nest and grant no access.
+ *
+ * Project folders are a Multica Business plan feature, served only by the
+ * commercial server build. Without it, the folder endpoints return 404.
+ *
+ * Folders have no field for an ownership marker. If a folder with the same name
+ * already exists, Alchemy reports it as unowned and adopts it only with
+ * `--adopt`. `alchemy nuke` skips folders for the same reason. Destroying the
+ * resource deletes the folder and moves its projects out of it; the projects
+ * themselves are kept.
+ *
+ * ### Creating a folder
+ * **Example:** File two projects in a folder
+ * ```typescript
+ * const Planning = Multica.ProjectFolder("Planning", { name: "Planning" });
+ * yield* Multica.Project("Roadmap", { title: "Roadmap", folder: Planning });
+ * yield* Multica.Project("Launch", { title: "Launch", folder: Planning });
+ * ```
+ *
+ * ### Existing folders
+ * **Example:** File a project in a folder created in Multica
+ * ```typescript
+ * const archive = Multica.ProjectFolder.lookup({ name: "Archive" });
+ * yield* Multica.Project("Legacy", { title: "Legacy", folder: archive });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
+export const ProjectFolder = declarable<ProjectFolder>()(Resource<ProjectFolder>("Multica.ProjectFolder"));
+export const ProjectFolderProvider = () =>
+  Provider.effect(ProjectFolder, Client.use((client) => Effect.succeed(projectFolderLifecycle(client))));
 
 export type ProjectMember = Resource<
   "Multica.ProjectMember", ProjectMemberProps, typeof projectMemberRecord.Type, never, Providers, ProjectMemberKey
@@ -635,13 +727,6 @@ export type Agent = Managed<"Agent", AgentProps, "agent">;
  * });
  * ```
  *
- * ### Archiving
- * **Example:** Archive an agent and keep it in the stack
- * ```typescript
- * const runtime = Multica.Runtime.lookup({ name: "Build host" });
- * const retired = yield* Multica.Agent("Retired", { name: "Retired", runtime, archived: true });
- * ```
- *
  * @resource
  * @product Multica
  */
@@ -764,6 +849,18 @@ export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
  *   description: "Label and prioritize every new issue.",
  *   assignee: Triage,
  *   executionMode: "run_only",
+ * });
+ * ```
+ *
+ * ### Subscribers
+ * **Example:** Subscribe members to every issue the autopilot creates
+ * ```typescript
+ * const reviewer = Multica.WorkspaceMember.lookup({ email: "reviewer@example.com" });
+ * yield* Multica.Autopilot("Releases", {
+ *   title: "Release notes",
+ *   assignee: Writer,
+ *   executionMode: "create_issue",
+ *   subscribers: [reviewer, ownerUserId],
  * });
  * ```
  *
@@ -1436,7 +1533,9 @@ export const providers = (options?: ClientOptions) =>
       assignmentResource,
       workspaceMemberReference,
       Project,
+      ProjectFolder,
       ProjectMember,
+      QuickAction,
       ProjectResource,
       Skill,
       Squad,
@@ -1465,7 +1564,9 @@ export const providers = (options?: ClientOptions) =>
         LabelAssignmentProvider(),
         WorkspaceMemberProvider(),
         ProjectProvider(),
+        ProjectFolderProvider(),
         ProjectMemberProvider(),
+        QuickActionProvider(),
         ProjectResourceProvider(),
         SkillProvider(),
         SquadProvider(),

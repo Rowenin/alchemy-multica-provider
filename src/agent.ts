@@ -1,5 +1,4 @@
 import { Effect, Redacted, Schema as S } from "effect";
-import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { api, records, wireFields } from "./Api.ts";
 import type { MulticaClient } from "./Client.ts";
@@ -61,11 +60,11 @@ function mcpDocument(config: NonNullable<AgentProps["mcpConfig"]>) {
 export function agentLifecycle(client: Client) {
   const agents = api(client).agents;
   const list = () => agents.listPage({ includeArchived: true }).pipe(Effect.map((rows) => rows.filter((row) => !row.systemKey)));
-  const apply = Effect.fn(function* (currentId: string | undefined, desired: Desired, old?: Desired) {
-    const { skills, apps, mcpConfig, mcpServers, customEnv, template, archived, status, toolDetailsVisibility,
+  const apply = Effect.fn(function* (currentId: string | undefined, desired: Desired, old?: Desired, revive = false) {
+    const { skills, apps, mcpConfig, mcpServers, customEnv, template, status, toolDetailsVisibility,
       disabledRuntimeSkills, ...fields } = desired;
     const current = currentId ? yield* agents.get(currentId) : undefined;
-    if (current?.archivedAt && (archived === false || (archived === undefined && old?.archived))) yield* client.call("RestoreAgent", { params: { id: current.id } });
+    if (current?.archivedAt && revive) yield* client.call("RestoreAgent", { params: { id: current.id } });
     if (current && current.runtimeId !== fields.runtimeId && current.runtimeId === old?.runtimeId && old.disabledRuntimeSkills?.length)
       yield* syncOverrides(client, current, [], old.disabledRuntimeSkills);
     const mutable = {
@@ -92,7 +91,6 @@ export function agentLifecycle(client: Client) {
     if (mcpServers || old?.mcpServers) yield* syncServers(client, row.id, mcpServers ?? [], old?.mcpServers);
     if (disabledRuntimeSkills || old?.disabledRuntimeSkills)
       yield* syncOverrides(client, row, disabledRuntimeSkills ?? [], old?.runtimeId === row.runtimeId ? old.disabledRuntimeSkills ?? [] : []);
-    if (archived && !row.archivedAt) return yield* client.callAs(records.agent)("ArchiveAgent", { params });
     return env || skillIds || disabledRuntimeSkills || old?.disabledRuntimeSkills || apps ? yield* agents.get(row.id) : row;
   });
   const service = (old?: Desired) => lifecycle({
@@ -101,7 +99,7 @@ export function agentLifecycle(client: Client) {
     create: (news: Desired) => list().pipe(
       Effect.map((rows) => rows.find((row) => row.archivedAt && row.name === news.name.trim() && markedInstance(row.description))),
       Effect.flatMap((dormant) => dormant
-        ? apply(dormant.id, { ...news, archived: news.archived ?? false }, old)
+        ? apply(dormant.id, news, old, true)
         : apply(undefined, news, old)),
     ),
     update: (id: string, news: Desired) => apply(id, news, old),
@@ -112,10 +110,6 @@ export function agentLifecycle(client: Client) {
     ...base,
     // alchemy Provider.ts nuke: an archived agent cannot be deleted further, so list leaves it out.
     list: () => base.list().pipe(Effect.map((rows) => rows.filter((row) => !row.archivedAt))),
-    diff: ({ news, output }: { news: Input<AgentProps>; output?: Agent }) => Effect.sync(() => {
-      if (output && isResolved(news) && news.archived !== undefined && !!output.archivedAt !== news.archived)
-        return { action: "update" as const };
-    }),
     reconcile: ({ news, olds, ...args }: { news: AgentProps; olds?: AgentProps; instanceId: string; output?: Agent }) =>
       service(olds && agentInput(olds)).reconcile({ ...args, news: agentInput(news) }),
   };

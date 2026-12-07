@@ -193,7 +193,19 @@ const existing = Multica.ProjectMember.lookup({ projectId: project.id, userId: r
 
 The declaration takes ownership of an existing membership for the same pair. Removing it revokes that membership. Multica requires a change of lead before the current human lead can be removed. Give each membership one owner in the stack when also using `Project.members`.
 
-Use `archived: true` to archive a project and `false` to restore it. Multica pauses affected autopilots on archive. Destroying the project resource calls Multica's project deletion endpoint. Use `subscribed` for the deploying user's subscription. Removing a previously declared private-project member ID removes that person's membership unless they are the current human lead. Live progress, activity, search, membership lists, and the owner join action are available through the operation client.
+Archive or restore a project in the Multica UI; Alchemy leaves its archived state as it finds it. Destroying the project resource calls Multica's project deletion endpoint. Use `subscribed` for the deploying user's subscription. Removing a previously declared private-project member ID removes that person's membership unless they are the current human lead. Live progress, activity, search, membership lists, and the owner join action are available through the operation client.
+
+### Project folders
+
+`ProjectFolder` groups projects one level deep, and a project's `folder` prop files it there. Removing `folder`, or setting it to `null`, moves the project out. Folders are a Multica Business plan feature, served only by the commercial server build.
+
+```ts
+const Planning = Multica.ProjectFolder("Planning", { name: "Planning" });
+const Roadmap = Multica.Project("Roadmap", { title: "Roadmap", folder: Planning });
+// An existing folder: Multica.ProjectFolder.lookup({ name: "Archive" }) or ({ id: folderId })
+```
+
+Folder names are unique in a workspace, ignoring case, and have no field for an ownership marker. If Alchemy has no saved ID and the name already exists, it requires explicit adoption, and `alchemy nuke` skips folders. Renaming keeps the folder's ID. Destroying the folder moves its projects out of it and keeps the projects.
 
 ## Squad members and handoffs
 
@@ -311,7 +323,7 @@ Pass inline servers by name in `Agent.mcpConfig`, wrapping each entry with `Mult
 ```ts
 const Reviewer = Multica.Agent("Reviewer", {
   name: "Release reviewer", runtime, template: "release-review",
-  archived: false, status: "idle", toolDetailsVisibility: "restricted",
+  status: "idle", toolDetailsVisibility: "restricted",
   skills: [Checklist],
   customEnv: { RELEASE_TOKEN: yield* Config.Redacted("RELEASE_TOKEN") },
   mcpConfig: {
@@ -325,7 +337,7 @@ const Reviewer = Multica.Agent("Reviewer", {
 
 The stack owns the full lists supplied in `skills`, `apps`, and `customEnv`. Use `AgentSkill` when managing one workspace skill at a time. `mcpServers` and `disabledRuntimeSkills` manage individual entries and preserve other bindings. Runtime skill overrides apply to the assigned local Codex or Claude runner. Use `root: "plugin"` with a `plugin` name for a Claude plugin skill.
 
-Multica also accepts the legacy `composioToolkitAllowlist: ["github"]` in place of `apps`. Set the allowlist to `null` to clear it. Set `archived: true` to archive the agent and `false` to restore it. Multica records `template` on creation. Import `Config` from `effect` for the environment credential.
+Multica also accepts the legacy `composioToolkitAllowlist: ["github"]` in place of `apps`. Set the allowlist to `null` to clear it. Multica records `template` on creation. Import `Config` from `effect` for the environment credential.
 
 ## Autopilot triggers and collaborators
 
@@ -334,6 +346,7 @@ import { Config, Cron } from "effect";
 
 const Releases = Multica.Autopilot("ReleaseReview", {
   title: "Review releases", executionMode: "create_issue", assignee: ReleaseTeam, status: "paused",
+  subscribers: [reviewer, ownerId],
 });
 yield* Multica.AutopilotScheduleTrigger("Weekdays", {
   autopilot: Releases, cron: Cron.parseUnsafe("0 9 * * 1-5", "America/Chicago"),
@@ -349,7 +362,64 @@ return { endpoint: webhook.webhookUrl };
 
 Schedules accept a five-field Effect Cron at minute precision. A separate `timezone` overrides the zone on the Cron value. The default is UTC. Multica handles daylight-saving transitions. Omit `provider` for a general webhook, or set `provider: "github"` for GitHub deliveries. Explicit `"general"` and the legacy spelling `"generic"` select the same provider. Both support HMAC signing. GitHub webhooks prefer the GitHub delivery ID for deduplication.
 
-Change `status` to `"active"` to allow runs. Multica creates triggers enabled and accepts signing secrets in a second request. Creating the parent paused lets you finish configuring its triggers before activation. Webhook URLs and paths are redacted outputs. Set `eventFilters: []` to accept every event, or `signingSecret: null` to clear the secret. The provider appends an instance marker to each trigger label so a retry can recover a successful create whose response was lost. Each collaborator declaration manages one workspace member's write access.
+Change `status` to `"active"` to allow runs. Multica creates triggers enabled and accepts signing secrets in a second request. Creating the parent paused lets you finish configuring its triggers before activation. Webhook URLs and paths are redacted outputs. Set `eventFilters: []` to accept every event, or `signingSecret: null` to clear the secret. The provider appends an instance marker to each trigger label so a retry can recover a successful create whose response was lost. Each collaborator declaration manages one workspace member's write access. `subscribers` lists the members auto-subscribed to every issue the autopilot creates, as `WorkspaceMember` or `ProjectMember` references or user IDs; the stack owns the whole list, and removing it clears the list.
+
+## Quick actions
+
+`QuickAction` saves a prompt that members run on an issue from its sidebar or with `/`. Running it posts the prompt as a comment that mentions the `assignee`, which starts that agent or squad on the issue. Without an `assignee`, it posts a plain comment.
+
+```ts
+yield* Multica.QuickAction("Review", {
+  name: "Review",
+  description: "Review the linked pull request",
+  prompt: "Review the pull request linked in this issue and list blocking problems first.",
+  assignee: Reviewer,
+});
+```
+
+Actions are `public` by default, which needs an owner or admin token and an assignee every member may invoke; `visibility: "private"` shows the action only to the token's user. Multica sends the prompt verbatim, and rejects `{{…}}` tokens and mentions of agents, squads, or people. Names are at most 32 characters, and a workspace has at most 30 active actions. Alchemy's ownership marker leaves 148 characters for `description`. Destroying the resource deletes the action; archiving is left to the Multica UI.
+
+## Call agents from a Worker or Function
+
+Two bindings reach Multica from code that runs on another platform. Provide their HTTP layers on the host's effect, as with any Alchemy binding:
+
+```ts
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { Config, Effect } from "effect";
+import { HttpServerRequest } from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as Multica from "alchemy-multica-provider";
+
+export default class Api extends Cloudflare.Worker<Api>()(
+  "Api",
+  { main: import.meta.url },
+  Effect.gen(function* () {
+    const deploys = yield* Multica.AutopilotWebhookTrigger("Deploys", { autopilot: Investigate });
+    const review = yield* Multica.QuickAction("Review", { name: "Review", prompt: "Review this issue.", assignee: Reviewer });
+
+    const startInvestigation = yield* Multica.TriggerAutopilot(deploys);
+    const runReview = yield* Multica.RunQuickAction(review, {
+      token: yield* Config.Redacted("MULTICA_WORKER_TOKEN"),
+    });
+
+    return {
+      fetch: Effect.gen(function* () {
+        const request = yield* HttpServerRequest;
+        const body = (yield* request.json) as { service: string; commit: string; issue?: string };
+        const run = yield* startInvestigation({
+          event: "deploy.failed", payload: body, idempotencyKey: body.commit,
+        }).pipe(Effect.orDie);
+        if (body.issue) yield* runReview({ issueId: body.issue }).pipe(Effect.orDie);
+        return yield* HttpServerResponse.json(run);
+      }),
+    };
+  }).pipe(Effect.provide([Multica.TriggerAutopilotHttp, Multica.RunQuickActionHttp])),
+) {}
+```
+
+`TriggerAutopilot` posts to the trigger's webhook URL, which carries its own credential, so the host holds no Multica token. Pass `{ signingSecret }` when the trigger has one; the binding signs each body with `X-Hub-Signature-256`. The result's `status` is `accepted`, `duplicate` (a repeated `idempotencyKey`), `skipped`, or `ignored` (a disabled trigger, a paused autopilot, an event outside `eventFilters`, or an exhausted quota). A rejected signature or unknown URL fails with `MulticaError`.
+
+`RunQuickAction` runs the action on an issue, given its UUID or identifier, and returns the comment Multica posted. It needs a personal access token. Multica tokens have no scopes and carry their member's full access, so mint one for the host alone, with an expiry. `serverUrl` defaults to `MULTICA_SERVER_URL`, then `https://api.multica.ai`. Multica refuses an action with an assignee on an issue still in triage, an assignee the token's member may not invoke, and an archived action.
 
 ## Demo the providers
 

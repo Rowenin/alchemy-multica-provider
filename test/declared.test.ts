@@ -4,7 +4,7 @@ import * as Output from "alchemy/Output";
 import { Cron, Effect } from "effect";
 import {
   Agent, AutopilotScheduleTrigger, Autopilot, IssueView, Label, LabelAssignment, McpConfig, McpServer, Project,
-  ProjectDirectory, ProjectRepository, Skill, Squad, providers,
+  ProjectDirectory, ProjectFolder, ProjectRepository, QuickAction, Skill, Squad, WorkspaceMember, providers,
 } from "../src/index.ts";
 import { runWithPlatform } from "./support.ts";
 
@@ -51,15 +51,34 @@ test("relationship props across resources accept declarations", async () => {
     const skillAssignment = yield* LabelAssignment("ChecklistRelease", {
       label: Label("SkillRelease", { resourceType: "skill", name: "release", color: "#3478b9" }), resource: Checklist,
     });
-    return { squad, autopilot, trigger, assignment, skillAssignment, agent: yield* Reviewer, skill: yield* Checklist };
+    const quickAction = yield* QuickAction("ReviewAction", { name: "Review", prompt: "Review it.", assignee: Reviewer });
+    return { squad, autopilot, trigger, assignment, skillAssignment, quickAction, agent: yield* Reviewer, skill: yield* Checklist };
   }));
   expect(upstream(value.squad)).toEqual(["Reviewer"]);
+  expect(upstream(value.quickAction)).toEqual(["Reviewer"]);
   expect(upstream(value.autopilot)).toEqual(["Reviewer", "Roadmap"]);
   expect(upstream(value.trigger)).toEqual(["Triage"]);
   expect(value.assignment.Props.agent).toBe(value.agent);
   expect(upstream(value.assignment)).toEqual(["Release", "Reviewer"]);
   expect(value.skillAssignment.Props.skill).toBe(value.skill);
   expect(upstream(value.skillAssignment)).toEqual(["Checklist", "SkillRelease"]);
+});
+
+test("a project's folder accepts a declaration or a lookup", async () => {
+  const Planning = ProjectFolder("Planning", { name: "Planning" });
+  const { value } = await inStack(Effect.gen(function* () {
+    const project = yield* Project("Filed", { title: "Filed", folder: Planning });
+    return { project, folder: yield* Planning };
+  }));
+  expect(value.project.Props.folder).toBe(value.folder);
+  expect(upstream(value.project)).toEqual(["Planning"]);
+  const lookedUp = () => Project("Archived", { title: "Archived", folder: ProjectFolder.lookup({ name: "Archive" }) });
+  expect(typeof lookedUp).toBe("function");
+  const subscribed = () => Autopilot("Subscribed", {
+    title: "Subscribed", assignee: Reviewer, executionMode: "create_issue",
+    subscribers: [WorkspaceMember.lookup({ email: "reviewer@example.com" }), "user-id"],
+  });
+  expect(typeof subscribed).toBe("function");
 });
 
 test("declarations nested in arrays and objects are resolved", async () => {

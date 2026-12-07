@@ -4,7 +4,7 @@ import { Cron, Effect, Redacted } from "effect";
 import { scheduleCronFields, autopilotLifecycle, scheduleTriggerLifecycle, webhookTriggerLifecycle, collaboratorLifecycle, type AutopilotWebhookTriggerProps } from "../src/autopilot.ts";
 import { makeClient } from "../src/Client.ts";
 
-test("recover the archived pilot after a lost PATCH response and clear removed settings", async () => {
+test("recover a paused pilot after a lost PATCH response and clear removed settings", async () => {
   const row = { id: "p", title: "Reviews", workspace_id: "w", execution_mode: "run_only",
     assignee_id: "agent", description: "", status: "active" };
   let created = false;
@@ -30,14 +30,15 @@ test("recover the archived pilot after a lost PATCH response and clear removed s
     return Response.json(row);
   } }));
   const base = { title: "Reviews", assigneeId: "agent", executionMode: "run_only" as const };
-  const olds = { ...base, project: "project", status: "archived" as const, issueTitleTemplate: "Review",
-    subscribers: [{ userType: "member" as const, userId: "member" }] };
+  const olds = { ...base, project: "project", status: "paused" as const, issueTitleTemplate: "Review",
+    subscribers: ["member"] };
   const args = { news: olds, instanceId: "one" };
   await Effect.runPromise(Effect.flip(service.reconcile(args)));
   const output = await Effect.runPromise(service.reconcile(args));
-  expect(output.status).toBe("archived");
-  const result = await Effect.runPromise(service.reconcile({ ...args, olds, news: { ...base, status: "paused" }, output }));
-  expect(result).toMatchObject({ projectId: null, issueTitleTemplate: null, subscribers: [], status: "paused" });
+  expect(mutations[0]).toMatchObject({ subscribers: [{ user_type: "member", user_id: "member" }] });
+  expect(output.status).toBe("paused");
+  const result = await Effect.runPromise(service.reconcile({ ...args, olds, news: { ...base, status: "active" }, output }));
+  expect(result).toMatchObject({ projectId: null, issueTitleTemplate: null, subscribers: [], status: "active" });
   expect(mutations.at(-1)).toMatchObject({ project_id: null, issue_title_template: null, subscribers: [] });
 });
 

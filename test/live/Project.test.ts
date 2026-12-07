@@ -24,13 +24,6 @@ test.provider.skipIf(!live)("project: create, update, archive, restore, delete",
     expect(updated.id).toBe(created.id);
     expect((yield* projects.get(created.id))).toMatchObject({ title: title + "-renamed", status: "in_progress" });
 
-    const archived = yield* stack.deploy(
-      Multica.Project("Project", { title: title + "-renamed", archived: true }),
-    );
-    expect(archived.archivedAt).toBeTruthy();
-    const restored = yield* stack.deploy(Multica.Project("Project", { title: title + "-renamed", archived: false }));
-    expect(restored.archivedAt ?? null).toBeNull();
-
     yield* stack.destroy();
     yield* expectGone(projects.get(created.id));
   }),

@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,11 @@ import (
 var operations = map[string]string{}
 
 func walk(root ast.Node, prefix string) {
+	walkNamed(root, prefix, "")
+}
+
+// multica server/ee/README.md: ee packages mount their own routes, and their handler names (List, Create) repeat across packages.
+func walkNamed(root ast.Node, prefix string, qualifier string) {
 	ast.Inspect(root, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || len(call.Args) != 2 {
@@ -36,7 +42,7 @@ func walk(root ast.Node, prefix string) {
 		route := path.Join(prefix, segment)
 		method := sel.Sel.Name
 		if method == "Route" {
-			walk(call.Args[1], route)
+			walkNamed(call.Args[1], route, qualifier)
 			return false
 		}
 		switch method {
@@ -49,6 +55,9 @@ func walk(root ast.Node, prefix string) {
 			return true
 		}
 		name := handler.Sel.Name
+		if qualifier != "" {
+			name = qualifier + "." + name
+		}
 		value := fmt.Sprintf("[%q, %q]", strings.ToUpper(method), route)
 		if old, found := operations[name]; found && old != value {
 			// Keep aliases addressable by path through request().
@@ -69,6 +78,21 @@ func main() {
 			walk(f.Body, "")
 		}
 	}
+	packages, err := filepath.Glob("repo/multica/server/ee/*/handler.go")
+	if err != nil {
+		panic(err)
+	}
+	for _, source := range packages {
+		file, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
+		if err != nil {
+			panic(err)
+		}
+		for _, decl := range file.Decls {
+			if f, ok := decl.(*ast.FuncDecl); ok && f.Name.Name == "Mount" {
+				walkNamed(f.Body, "", file.Name.Name)
+			}
+		}
+	}
 	names := make([]string, 0, len(operations))
 	for name := range operations {
 		names = append(names, name)
@@ -77,7 +101,11 @@ func main() {
 	var out strings.Builder
 	out.WriteString("// Generated from Multica's Go router by scripts/generate-routes.go.\nexport const routes = {\n")
 	for _, name := range names {
-		fmt.Fprintf(&out, "  %s: %s,\n", name, operations[name])
+		key := name
+		if strings.Contains(name, ".") {
+			key = strconv.Quote(name)
+		}
+		fmt.Fprintf(&out, "  %s: %s,\n", key, operations[name])
 	}
 	out.WriteString("} as const;\n")
 	if err := os.WriteFile("src/routes.ts", []byte(out.String()), 0644); err != nil {

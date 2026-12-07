@@ -127,10 +127,11 @@ export function autopilotLifecycle(client: Client) {
       const { olds, news } = args;
       const clearProject = news.project === undefined && news.projectId === undefined &&
         (olds?.project != null || olds?.projectId != null);
+      const input = autopilotInput(news);
       return service.reconcile({ ...args, news: {
-        ...autopilotInput(news), ...(clearProject && { projectId: null }),
+        ...input, ...(clearProject && { projectId: null }),
         issueTitleTemplate: news.issueTitleTemplate === undefined && olds?.issueTitleTemplate != null ? null : news.issueTitleTemplate,
-        subscribers: news.subscribers ?? (olds?.subscribers ? [] : undefined),
+        subscribers: input.subscribers ?? (olds?.subscribers ? [] : undefined),
       } });
     },
   };

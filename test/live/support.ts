@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import * as Test from "@alchemy.run/test/Bun";
-import { Effect, Redacted } from "effect";
+import { ConfigProvider, Effect, Layer, Redacted } from "effect";
 import * as Multica from "../../src/index.ts";
 
 const env = process.env;
@@ -16,7 +16,7 @@ export const makeLive = () =>
       token: Redacted.make(env.MULTICA_TEST_TOKEN ?? "unset"),
       serverUrl: env.MULTICA_TEST_SERVER_URL || undefined,
       workspace: { id: env.MULTICA_TEST_WORKSPACE_ID ?? "unset" },
-    }),
+    }).pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv()))),
   });
 
 /** A deterministic name, unique to the test stage. */

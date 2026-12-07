@@ -57,7 +57,7 @@ test("recover an agent after a partial apply and reconcile its integrations on t
     }
     return Response.json(agent);
   } }));
-  const news: AgentProps = { name: "Review", runtime: "r", template: "review", status: "idle", archived: true,
+  const news: AgentProps = { name: "Review", runtime: "r", template: "review", status: "idle",
     customEnv: { Review_Key: Redacted.make("first") }, toolDetailsVisibility: "restricted",
     mcpConfig: { docs: McpConfig.make({ url: "https://docs.example/mcp" }) },
     skills: ["skill"], apps: [{ toolkitSlug: "github", accountScope: "personal", level: "read" }],
@@ -65,7 +65,7 @@ test("recover an agent after a partial apply and reconcile its integrations on t
   const args = { news, instanceId: "fixture" };
   expect((await Effect.runPromise(Effect.flip(service.reconcile(args)))).status).toBe(503);
   const output = await Effect.runPromise(service.reconcile(args));
-  expect(output).toMatchObject({ archivedAt: "now", toolDetailsVisibility: "restricted", disabledRuntimeSkills: [{ key: "legacy" }] });
+  expect(output).toMatchObject({ toolDetailsVisibility: "restricted", disabledRuntimeSkills: [{ key: "legacy" }] });
   expect(output).not.toHaveProperty("customEnv");
   expect(output).not.toHaveProperty("mcpConfig");
   expect(writes.find((w) => !w.path)?.data.mcp_config).toEqual({ mcpServers: { docs: { url: "https://docs.example/mcp" } } });
@@ -73,8 +73,8 @@ test("recover an agent after a partial apply and reconcile its integrations on t
   expect(bindings.get("server")).toBe(false);
   expect(writes.find((w) => w.path === "/a/apps")?.data.apps).toEqual([{ toolkit_slug: "github", account_scope: "personal", level: "read" }]);
   const restored = await Effect.runPromise(service.reconcile({ ...args, output, olds: news,
-    news: { name: "Review", runtime: "r2", archived: false, composioToolkitAllowlist: ["github"] } }));
-  expect(restored).toMatchObject({ id: "a", runtimeId: "r2", archivedAt: null, disabledRuntimeSkills: [] });
+    news: { name: "Review", runtime: "r2", composioToolkitAllowlist: ["github"] } }));
+  expect(restored).toMatchObject({ id: "a", runtimeId: "r2", disabledRuntimeSkills: [] });
   expect([...bindings.keys()]).toEqual(["other"]);
   expect(writes.filter((w) => w.path === "/a/apps")).toHaveLength(2);
   expect(writes.filter((w) => w.path === "/a/env").at(-1)?.data).toEqual({ custom_env: {} });
@@ -82,5 +82,25 @@ test("recover an agent after a partial apply and reconcile its integrations on t
   expect(writes.filter((w) => w.path === "/a").at(-1)?.data).toMatchObject({ mcp_config: null, composio_toolkit_allowlist: ["github"] });
   await Effect.runPromise(service.delete({ output: restored }));
   await Effect.runPromise(service.delete({ output: restored }));
-  expect(writes.filter((w) => w.path === "/a/archive")).toHaveLength(2);
+  expect(writes.filter((w) => w.path === "/a/archive")).toHaveLength(1);
+});
+
+test("a redeploy after destroy restores the archived Alchemy agent that holds the name", async () => {
+  const writes: string[] = [];
+  const agent: Record<string, unknown> = {
+    id: "a", workspace_id: "w", name: "Review", runtime_id: "r", archived_at: "then",
+    description: "[alchemy:instance=00000000000000000000000000000000]",
+  };
+  const service = agentLifecycle(makeClient({ token: "test", fetch: async (url, init) => {
+    if (init.method === "GET") return url.pathname === "/api/agents" ? Response.json([agent]) : Response.json(agent);
+    writes.push(init.method + " " + url.pathname);
+    if (url.pathname === "/api/agents/a/restore") agent.archived_at = null;
+    else Object.assign(agent, JSON.parse(String(init.body)));
+    return Response.json(agent);
+  } }));
+  const restored = await Effect.runPromise(service.reconcile({
+    instanceId: "11111111111111111111111111111111", news: { name: "Review", runtime: "r" },
+  }));
+  expect(restored).toMatchObject({ id: "a", archivedAt: null, description: "[alchemy:instance=11111111111111111111111111111111]" });
+  expect(writes).toEqual(["POST /api/agents/a/restore", "PUT /api/agents/a"]);
 });

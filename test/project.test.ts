@@ -7,7 +7,7 @@ import { makeClient } from "../src/Client.ts";
 import { projectLifecycle } from "../src/project.ts";
 import { attachmentLifecycle } from "../src/projectResource.ts";
 
-test("archive, restore and switch workflow without replacing the project", async () => {
+test("switch workflow, remove members and unsubscribe without replacing the project", async () => {
   const writes: string[] = [];
   let row: Record<string, unknown> | undefined;
   const service = projectLifecycle(makeClient({ token: "test", fetch: async (url, init) => {
@@ -25,28 +25,24 @@ test("archive, restore and switch workflow without replacing the project", async
       expect(body).toEqual({ workflow_id: "second", status_mapping: { backlog: "todo" } });
       row!.workflow_id = body.workflow_id;
       return Response.json({ project: row });
-    } else if (path.endsWith("/archive")) row!.archived_at = "now";
-    else if (path.endsWith("/restore")) row!.archived_at = null;
-    else if (path === "/api/projects/p") {
+    } else if (path === "/api/projects/p") {
       expect(body).not.toHaveProperty("workflow_id");
       Object.assign(row!, body);
     }
     return Response.json(row);
   } }));
-  const news = { title: "Roadmap", workflow: "first", memberIds: ["reviewer"], visibility: "private" as const, archived: true, subscribed: true };
+  const news = { title: "Roadmap", workflow: "first", memberIds: ["reviewer"], visibility: "private" as const, subscribed: true };
   const instanceId = "project";
-  const archived = await Effect.runPromise(service.reconcile({ news, instanceId }));
-  expect(archived.archivedAt).toBe("now");
-  expect(await Effect.runPromise(service.read({ instanceId }))).toEqual(archived);
+  const created = await Effect.runPromise(service.reconcile({ news, instanceId }));
+  expect(await Effect.runPromise(service.read({ instanceId }))).toEqual(created);
   const updated = await Effect.runPromise(service.reconcile({
-    instanceId, output: archived, olds: news, news: {
-      ...news, memberIds: [], workflow: "second", archived: false, subscribed: false, statusMapping: { backlog: "todo" },
+    instanceId, output: created, olds: news, news: {
+      ...news, memberIds: [], workflow: "second", subscribed: false, statusMapping: { backlog: "todo" },
     },
   }));
-  expect(updated).toMatchObject({ id: "p", archivedAt: null, workflowId: "second" });
+  expect(updated).toMatchObject({ id: "p", workflowId: "second" });
   expect(writes).toEqual([
-    "POST /api/projects", "PUT /api/projects/p/subscription", "POST /api/projects/p/archive",
-    "POST /api/projects/p/restore", "PUT /api/projects/p", "POST /api/projects/p/workflow",
+    "POST /api/projects", "PUT /api/projects/p/subscription", "PUT /api/projects/p", "POST /api/projects/p/workflow",
     "DELETE /api/projects/p/members/reviewer", "DELETE /api/projects/p/subscription",
   ]);
 });

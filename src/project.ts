@@ -2,16 +2,15 @@ import { Effect, Stream } from "effect";
 import { api } from "./Api.ts";
 import type { MulticaClient } from "./Client.ts";
 import { lifecycle } from "./lifecycle.ts";
+import { fileProject } from "./projectFolder.ts";
 import { projectInput, type ProjectProps } from "./relationships.ts";
 
-type Desired = ReturnType<typeof projectInput> & { removedMembers: string[] };
+type Desired = Omit<ReturnType<typeof projectInput>, "folderId"> & { removedMembers: string[] };
 
 export function projectLifecycle(client: MulticaClient) {
   const projects = api(client).projects;
   const apply = Effect.fn(function* (id: string | undefined, desired: Desired) {
-    const { workflowId, statusMapping, archived, subscribed, removedMembers, ...fields } = desired;
-    if (id && archived === false && (yield* projects.get(id)).archivedAt)
-      yield* client.call("RestoreProject", { params: { id } });
+    const { workflowId, statusMapping, subscribed, removedMembers, ...fields } = desired;
     let project = id
       ? yield* projects.update(id, fields)
       : yield* projects.create({ ...fields, workflowId });
@@ -32,10 +31,6 @@ export function projectLifecycle(client: MulticaClient) {
     }
     if (subscribed !== undefined)
       yield* client.call(subscribed ? "SubscribeToProject" : "UnsubscribeFromProject", { params });
-    if (archived && !project.archivedAt) {
-      yield* client.call("ArchiveProject", { params });
-      return yield* projects.get(project.id);
-    }
     return project;
   });
   const service = lifecycle({
@@ -43,17 +38,17 @@ export function projectLifecycle(client: MulticaClient) {
   }, () => Stream.runCollect(projects.list({ includeArchived: true })), undefined, () => true);
   return {
     ...service,
-    reconcile: (args: {
+    reconcile: Effect.fn(function* (args: {
       instanceId: string; news: ProjectProps; olds?: ProjectProps;
       output?: Parameters<typeof service.reconcile>[0]["output"];
-    }) => {
-      const props = projectInput(args.news);
+    }) {
+      const { folderId, ...props } = projectInput(args.news);
       const old = args.olds && projectInput(args.olds);
       const removedMembers = old?.memberIds?.filter((id) => !props.memberIds?.includes(id)) ?? [];
-      return service.reconcile({ ...args, news: {
+      const folder = folderId ?? (old?.folderId != null ? null : folderId);
+      const project = yield* service.reconcile({ ...args, news: {
         ...props,
         workflowId: props.workflowId ?? (old?.workflowId !== undefined ? null : props.workflowId),
-        archived: props.archived ?? (old?.archived !== undefined ? false : undefined),
         subscribed: props.subscribed ?? (old?.subscribed !== undefined ? false : undefined),
         icon: props.icon ?? (old?.icon != null ? null : props.icon),
         leadType: props.leadType ?? (old?.leadType != null ? null : props.leadType),
@@ -62,6 +57,8 @@ export function projectLifecycle(client: MulticaClient) {
         dueDate: props.dueDate ?? (old?.dueDate != null ? null : props.dueDate),
         removedMembers,
       } });
-    },
+      if (folder !== undefined) yield* fileProject(client, project.id, folder);
+      return project;
+    }),
   };
 }

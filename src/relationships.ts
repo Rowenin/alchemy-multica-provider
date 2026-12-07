@@ -9,6 +9,7 @@ const resolved = <T>(value: Output<T>): T => value as unknown as T;
 type Agent = Ref<"Agent">;
 type Squad = Ref<"Squad">;
 type Project = Ref<"Project">;
+type ProjectFolder = Ref<"ProjectFolder">;
 
 export function id(resource: Ref<string> | string): string {
   return typeof resource === "string" ? resource : resolved(resource.id);
@@ -21,7 +22,7 @@ export function userId(member: MemberInput): string {
   return typeof member === "string" ? member : resolved(member.userId);
 }
 
-type AgentOrSquad = Agent | Squad;
+export type AgentOrSquad = Agent | Squad;
 export function actor(resource: AgentOrSquad) {
   // The resolved record has no Alchemy Type tag. leaderId is required in
   // the squad response schema and runtimeId is required in the agent schema.
@@ -56,8 +57,6 @@ export interface AgentApp {
   level?: "read" | "confirm_writes" | "write";
 }
 export type AgentSettings = {
-  /** Archive the agent (`true`) or restore it (`false`). */
-  archived?: boolean;
   /** Agent status, for example `offline` to pause it. */
   status?: Api.AgentStatus;
   /** Who can see tool-call details in the agent's transcripts. */
@@ -134,16 +133,19 @@ export type ProjectProps = Omit<Api.ProjectInput, "leadType" | "leadId" | "membe
   Choice<
     { /** Named issue workflow: an `IssueWorkflow` resource, workflow ID, or `null` for the workspace Default. */ workflow?: Ref<"IssueWorkflow"> | string | null },
     { /** Issue workflow ID. `null` selects the workspace Default. */ workflowId?: string | null }
+  > &
+  Choice<
+    { /** The folder that files the project: a `ProjectFolder` resource, folder ID, or `null` for none. */ folder?: ProjectFolder | string | null },
+    { /** Folder ID. `null` moves the project out of its folder. */ folderId?: string | null }
   > & {
     /** Old status key to new status key, for issues whose status the new workflow lacks. */
     statusMapping?: Record<string, string>;
-    /** Archive the project (`true`) or restore it (`false`). */
-    archived?: boolean;
     /** Subscribe the token's user to project updates. */
     subscribed?: boolean;
   };
-export const projectInput = ({ lead, workflow, workflowId, members, ...props }: ProjectProps) => ({
+export const projectInput = ({ lead, workflow, workflowId, folder, folderId, members, ...props }: ProjectProps) => ({
   ...props,
+  folderId: folder === undefined ? folderId : folder === null ? null : id(folder),
   ...(members && { memberIds: members.map(userId) }),
   workflowId: workflow === undefined ? workflowId : workflow === null ? null : id(workflow),
   ...(lead && { leadType: "agent" as const, leadId: id(lead) }),
@@ -157,13 +159,18 @@ export const projectResourceInput = ({ project, ...attachment }: ProjectResource
   projectId: id(project), ...attachment,
 });
 
-export type AutopilotProps = Omit<Api.AutopilotInput, "projectId" | "assigneeType" | "assigneeId"> &
+export type AutopilotProps = Omit<Api.AutopilotInput, "projectId" | "assigneeType" | "assigneeId" | "subscribers"> &
   {
     /**
-     * `paused` stops scheduled runs. `archived` retires the autopilot.
+     * Members auto-subscribed to every issue the autopilot creates: `WorkspaceMember`
+     * or `ProjectMember` references, or user IDs. Removing it clears the list.
+     */
+    subscribers?: MemberInput[];
+    /**
+     * `paused` stops scheduled runs.
      * @default "active"
      */
-    status?: Api.AutopilotStatus;
+    status?: Exclude<Api.AutopilotStatus, "archived">;
   } & ProjectLink &
   Choice<
     { /** The `Agent` or `Squad` resource that runs the autopilot. */ assignee: AgentOrSquad },
@@ -172,14 +179,16 @@ export type AutopilotProps = Omit<Api.AutopilotInput, "projectId" | "assigneeTyp
 export const autopilotInput = ({
   project,
   assignee,
+  subscribers: members,
   ...props
 }: AutopilotProps) => {
   const projectId = project === undefined ? props.projectId : project === null ? null : id(project);
+  const subscribers = members?.map((member) => ({ userType: "member" as const, userId: userId(member) }));
   if (assignee) {
     const assigned = actor(assignee);
-    return { ...props, projectId, assigneeType: assigned.type, assigneeId: assigned.id };
+    return { ...props, projectId, subscribers, assigneeType: assigned.type, assigneeId: assigned.id };
   }
-  return { ...props, projectId, assigneeId: props.assigneeId! };
+  return { ...props, projectId, subscribers, assigneeId: props.assigneeId! };
 };
 
 type StackHandoff = Omit<Api.WorkflowHandoff, "handler"> & {
