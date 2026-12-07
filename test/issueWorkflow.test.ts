@@ -14,7 +14,7 @@ test("encode inline workflow statuses and remappings and decode normalized steps
   const workflows = api(makeClient({ token: "test", fetch: async (url, init) => {
     expect(url.pathname).toBe("/api/issue-workflows/flow");
     expect(init.method).toBe("PATCH");
-    expect(JSON.parse(String(init.body))).toEqual({ name: "Review", status_mapping: { oldReview: "todo" },
+    expect(JSON.parse(String(init.body))).toEqual({ dry_run: false, name: "Review", status_mapping: { oldReview: "todo" },
       steps: [{ new_status: { name: "Release QA", category: "started", icon: "half", color: "#3478b9" },
         handler: { type: "agent", id: "a" }, instructions: "Check tests", next_status_key: "done", back_status_key: "todo" }] });
     return Response.json(row);
@@ -35,7 +35,7 @@ test("patch only the declared Default settings and release the singleton on dest
   const service = defaultWorkflowLifecycle(makeClient({ token: "test", fetch: async (url, init) => {
     calls.push(init.method + " " + url.pathname);
     if (init.method === "GET") return Response.json({ workflows: [row, builtin] });
-    expect(JSON.parse(String(init.body))).toEqual({ description: "Workspace review" });
+    expect(JSON.parse(String(init.body))).toEqual({ dry_run: false, description: "Workspace review" });
     return Response.json({ ...builtin, description: "Workspace review" });
   } }));
   const output = await Effect.runPromise(service.reconcile({ news: { description: "Workspace review" } }));

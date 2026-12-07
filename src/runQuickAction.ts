@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import * as Binding from "alchemy/Binding";
 import { Effect, Layer, type Redacted } from "effect";
 import { quickActionCommentRecord } from "./Api.ts";
@@ -79,9 +80,7 @@ export const runQuickAction = (
       try: () => makeClient({ token, serverUrl, workspaceId, fetch }),
       catch: (error) => new MulticaError({ message: "Multica.RunQuickAction: " + (error instanceof Error ? error.message : "invalid settings") }),
     });
-    return yield* client.callAs(quickActionCommentRecord)("RunQuickAction", {
-      params: { id: issueId.trim(), quickActionId },
-    });
+    return yield* client.sdkAs(quickActionCommentRecord)(Multica.runQuickAction({ issueId: issueId.trim(), quickActionId }));
   });
 
 /**

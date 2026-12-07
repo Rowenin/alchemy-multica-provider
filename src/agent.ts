@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Redacted, Schema as S } from "effect";
 import type { Input } from "alchemy/Input";
 import { api, records, wireFields } from "./Api.ts";
@@ -12,21 +13,20 @@ type Desired = ReturnType<typeof agentInput>;
 const mcpBindings = S.Array(S.Struct({ id: S.String, enabled: S.Boolean }));
 function syncServers(client: Client, id: string, servers: NonNullable<Desired["mcpServers"]>, previous: Desired["mcpServers"]) {
   return Effect.gen(function* () {
-    const params = { id };
-    const rows = yield* client.callAs(mcpBindings)("ListAgentMcpServers", { params });
+    const rows = yield* client.sdkAs(mcpBindings)(Multica.listAgentMcpServers({ agentId: id }), { read: true });
     const enabledById = new Map(rows.map((row) => [row.id, row.enabled]));
     for (const { serverId, enabled = true } of servers) {
       let current = enabledById.get(serverId);
       if (current === undefined) {
-        const added = yield* client.callAs(mcpBindings)("AddAgentMcpServer", { params, json: { server_id: serverId } });
+        const added = yield* client.sdkAs(mcpBindings)(Multica.addAgentMcpServer({ agentId: id, server_id: serverId }));
         current = added.find((row) => row.id === serverId)?.enabled;
       }
       if (current !== enabled)
-        yield* client.call("SetAgentMcpServerEnabled", { params: { id, serverId }, json: { enabled } });
+        yield* client.sdk(Multica.setAgentMcpServerEnabled({ agentId: id, serverId, enabled }));
     }
     for (const { serverId } of previous ?? []) {
       if (enabledById.has(serverId) && !servers.some((row) => row.serverId === serverId))
-        yield* client.call("RemoveAgentMcpServer", { params: { id, serverId } }).pipe(
+        yield* client.sdk(Multica.removeAgentMcpServer({ agentId: id, serverId })).pipe(
           Effect.catchIf((e) => e.status === 404, () => Effect.void),
         );
     }
@@ -37,9 +37,9 @@ const skillKey = (s: { root: string; key: string; plugin?: string }) => JSON.str
 function syncOverrides(client: Client, agent: Agent, desired: RuntimeSkillOverride[], previous: RuntimeSkillOverride[]) {
   const current = new Map((agent.disabledRuntimeSkills ?? []).filter((s) => s.runtimeId === agent.runtimeId).map((s) => [skillKey(s), s]));
   const wanted = new Set(desired.map(skillKey));
-  const set = (s: RuntimeSkillOverride, enabled: boolean) => client.call("SetAgentRuntimeSkillEnabled", {
-    params: { id: agent.id }, json: { ...s, runtime_id: agent.runtimeId, enabled },
-  });
+  const set = (s: RuntimeSkillOverride, enabled: boolean) => client.sdk(Multica.setAgentRuntimeSkillEnabled({
+    agentId: agent.id, ...s, name: s.name ?? "", runtime_id: agent.runtimeId, enabled,
+  }));
   return Effect.gen(function* () {
     for (const skill of previous)
       if (!wanted.has(skillKey(skill)) && current.has(skillKey(skill))) yield* set(skill, true);
@@ -64,7 +64,7 @@ export function agentLifecycle(client: Client) {
     const { skills, apps, mcpConfig, mcpServers, customEnv, template, status, toolDetailsVisibility,
       disabledRuntimeSkills, ...fields } = desired;
     const current = currentId ? yield* agents.get(currentId) : undefined;
-    if (current?.archivedAt && revive) yield* client.call("RestoreAgent", { params: { id: current.id } });
+    if (current?.archivedAt && revive) yield* client.sdk(Multica.restoreAgent({ id: current.id }));
     if (current && current.runtimeId !== fields.runtimeId && current.runtimeId === old?.runtimeId && old.disabledRuntimeSkills?.length)
       yield* syncOverrides(client, current, [], old.disabledRuntimeSkills);
     const mutable = {
@@ -82,12 +82,11 @@ export function agentLifecycle(client: Client) {
     let row = current
       ? yield* agents.update(current.id, { ...mutable, ...update })
       : yield* agents.create({ ...mutable, customEnv: env, template, skillIds });
-    const params = { id: row.id };
     if (!current && (status || toolDetailsVisibility)) row = yield* agents.update(row.id, update);
-    if (current && env) yield* client.call("UpdateAgentEnv", { params, json: { custom_env: env } });
-    if (current && skillIds) yield* client.call("SetAgentSkills", { params, json: { skill_ids: skillIds } });
+    if (current && env) yield* client.sdk(Multica.updateAgentEnv({ id: row.id, custom_env: env }));
+    if (current && skillIds) yield* client.sdk(Multica.setAgentSkills({ agentId: row.id, skill_ids: skillIds }));
     if (apps || (old?.apps && fields.composioToolkitAllowlist === undefined))
-      yield* client.call("UpdateAgentApps", { params, json: { apps: (apps ?? []).map(wireFields) } });
+      yield* client.sdk(Multica.updateAgentApps({ agentId: row.id, apps: (apps ?? []).map((app) => wireFields({ ...app, level: app.level ?? "" })) }));
     if (mcpServers || old?.mcpServers) yield* syncServers(client, row.id, mcpServers ?? [], old?.mcpServers);
     if (disabledRuntimeSkills || old?.disabledRuntimeSkills)
       yield* syncOverrides(client, row, disabledRuntimeSkills ?? [], old?.runtimeId === row.runtimeId ? old.disabledRuntimeSkills ?? [] : []);

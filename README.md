@@ -491,14 +491,15 @@ The standalone client exposes the same profile operations under `api(client).run
 ## Use the HTTP client
 
 ```ts
-import { Effect, Schema, Stream } from "effect";
+import * as Multica from "@distilled.cloud/multica";
+import { Effect, Stream } from "effect";
 import { api, Client, clientLayer } from "alchemy-multica-provider";
 
 const read = Effect.gen(function* () {
   const client = yield* Client;
   const labels = yield* api(client).labels.listPage({ resourceType: "agent" });
   const issues = yield* Stream.runCollect(api(client).issues.list({ priority: "high" }));
-  const me = yield* client.callAs(Schema.Struct({ id: Schema.String }))("GetMe");
+  const me = yield* client.sdk(Multica.getMe({}), { read: true });
   return { labels, issues, me };
 });
 
@@ -508,15 +509,16 @@ await Effect.runPromise(read.pipe(Effect.provide(clientLayer())));
 `clientLayer()` takes the same options and resolves credentials like `providers()` does. Use `makeClient({ token, serverUrl, workspaceId })` when you already have the settings; `resolveWorkspace(client)` selects the only visible workspace for such a client. A client can call user-scoped endpoints such as `ListWorkspaces` with a token alone. `client.workspace` resolves the selected workspace ID, and `client.withWorkspace(id)` selects another one.
 
 - `api(client)` provides typed create, get, update, remove, listPage, and streaming list operations for the eight managed resource families. These decode the resource attributes used by the provider.
-- `client.call("GetIssue", { params: { id } })` returns the full JSON response as `unknown`. Operation names and path parameters come from Multica's Go router. `callAs(schema)` validates and types the response.
+- `client.sdk(operation, { read })` runs any [`@distilled.cloud/multica`](https://github.com/alchemy-run/distilled/tree/main/packages/multica) operation with the client's token, server, workspace and `fetch`, and returns its typed response. Pass `read: true` for reads so they retry. `sdkAs(schema)` validates the response with your own schema instead. Request options also accept extra headers.
+- `client.call("GetIssue", { params: { id } })` covers the routes the SDK lacks, such as project folders and project subscriptions. It returns the full JSON response as `unknown`. Operation names and path parameters come from Multica's Go router. `callAs(schema)` validates and types the response.
 - `client.callRaw("DownloadAttachment", { params: { id } })` returns a `Response` for binary or streaming data. Use `body` for multipart uploads and `json` for JSON. Request options also accept headers, query parameters, workspace selection, and an abort signal.
 - `client.request(method, path, options)` and `client.raw(method, path, options)` also work with custom routes and deployment-specific extensions.
 
-Failures use the `MulticaError` tag. HTTP errors include the status, error body, and any Retry-After header. GET and HEAD requests retry 429, 502, 503, and 504 up to twice. Set `readRetries: 0` to disable retries. Writes surface failures immediately.
+Failures use the `MulticaError` tag, including those from SDK operations. HTTP errors include the status, error body, and any Retry-After header. GET and HEAD requests retry 429, 502, 503, and 504 up to twice. Set `readRetries: 0` to disable retries. Writes surface failures immediately.
 
 ## Scope
 
-The provider manages workspace configuration: agents, squads, skills, labels, projects, issue workflows, issue views, autopilots and their triggers, MCP servers, runtime profiles and settings, and the memberships between them. These are out of scope:
+The provider calls Multica through the [distilled Multica SDK](https://github.com/alchemy-run/distilled/tree/main/packages/multica), which is generated from Multica's TypeScript API client. It manages workspace configuration: agents, squads, skills, labels, projects, issue workflows, issue views, autopilots and their triggers, MCP servers, runtime profiles and settings, and the memberships between them. These are out of scope:
 
 - **Issues, comments, attachments, chat, and inbox items.** These are end-user data, not configuration. Use the HTTP client for them.
 - **Workspaces, invitations, and personal access tokens.** These are account administration, and the stack itself runs inside one workspace with one token.

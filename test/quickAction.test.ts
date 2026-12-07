@@ -63,10 +63,12 @@ test("a quick action is recovered after a lost create, updated in place, unassig
   await Effect.runPromise(service.delete({ output: cleared }));
   await Effect.runPromise(service.delete({ output: cleared }));
   expect(state.writes.filter((write) => write.startsWith("POST"))).toHaveLength(1);
-  expect(state.writes.at(-2)).toBe("PATCH /api/quick-actions/qa1 " + JSON.stringify({
+  const patch = state.writes.at(-2)!;
+  expect(patch.startsWith("PATCH /api/quick-actions/qa1 ")).toBe(true);
+  expect(JSON.parse(patch.slice("PATCH /api/quick-actions/qa1 ".length))).toEqual({
     name: "Review", prompt: "Review the linked PR.", visibility: "public",
     assignee_type: "", assignee_id: "",
-  }));
+  });
   expect(state.writes.at(-1)).toBe("DELETE /api/quick-actions/qa1");
 });
 

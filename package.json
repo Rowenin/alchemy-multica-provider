@@ -49,6 +49,7 @@
     "prepublishOnly": "bun run typecheck && bun test && bun run build"
   },
   "dependencies": {
+    "@distilled.cloud/multica": "https://pkg.distilled.cloud/@distilled.cloud/multica/pr:2523:4553ccc",
     "yaml": "^2.9.1"
   },
   "peerDependencies": {

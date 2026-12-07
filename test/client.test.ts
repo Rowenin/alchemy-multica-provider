@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Schema, Stream } from "effect";
 import { api, makeClient, resolveWorkspace } from "../src/index.ts";
 import { deferredClient } from "../src/Client.ts";
@@ -177,4 +178,35 @@ test("a deferred client resolves and verifies its workspace once across concurre
   expect(await run(client.workspace)).toBe("one");
   expect(listed).toBe(1);
   expect(verified).toBe(1);
+});
+
+test("SDK operations keep the server prefix, workspace, headers, retry rules and error status", async () => {
+  const seen: string[] = [];
+  let reads = 0;
+  const client = makeClient({
+    token: "test",
+    serverUrl: "http://localhost:9999/multica/",
+    workspaceId: "w",
+    fetch: async (url, init) => {
+      const headers = new Headers(init.headers);
+      seen.push(`${init.method} ${url} ${headers.get("X-Workspace-ID")} ${headers.get("X-Client-Capabilities")}`);
+      if (url.pathname.endsWith("/labels/missing")) return Response.json({ error: "label not found" }, { status: 404 });
+      if (init.method === "GET" && ++reads === 1) return Response.json({ error: "busy" }, { status: 503, headers: { "retry-after": "0" } });
+      return Response.json({ error: "busy" }, { status: 503, headers: { "retry-after": "0" } });
+    },
+  });
+  const missing = await run(Effect.flip(client.sdk(Multica.getLabel({ id: "missing" }), { read: true })));
+  expect(missing.status).toBe(404);
+  expect(missing.message).toContain("label not found");
+  const read = await run(Effect.flip(client.sdk(Multica.listSkills({}), { read: true, headers: { "X-Client-Capabilities": "test" } })));
+  expect(read.status).toBe(503);
+  const write = await run(Effect.flip(client.sdk(Multica.createLabel({ name: "l", color: "#000000" }))));
+  expect(write.status).toBe(503);
+  expect(seen).toEqual([
+    "GET http://localhost:9999/multica/api/labels/missing w null",
+    "GET http://localhost:9999/multica/api/skills w test",
+    "GET http://localhost:9999/multica/api/skills w test",
+    "GET http://localhost:9999/multica/api/skills w test",
+    "POST http://localhost:9999/multica/api/labels w null",
+  ]);
 });

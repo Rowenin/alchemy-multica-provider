@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { systemWakeupLifecycle, type SystemWakeupProps, type SystemWakeupAttributes } from "./systemWakeup.ts";
 import { issueViewLifecycle, issueViewPreferenceLifecycle, type IssueViewProps, type IssueViewPreferenceProps } from "./issueView.ts";
 import { mcpServerLifecycle, type McpServerProps } from "./mcpServer.ts";
@@ -1418,7 +1419,7 @@ export const RuntimeProvider = () =>
         );
       return {
         lookup: Effect.fn(function* (selector) {
-          const runtimes = yield* client.callAs(S.Array(records.runtime))("ListAgentRuntimes");
+          const runtimes = yield* client.sdkAs(S.Array(records.runtime))(Multica.listRuntimes({}), { read: true });
           const matches = runtimes.filter((runtime) => {
             if (selector.id !== undefined) return runtime.id === selector.id;
             return (

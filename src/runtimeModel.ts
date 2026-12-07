@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Schedule, Schema as S } from "effect";
 import { MulticaError, type MulticaClient } from "./Client.ts";
 
@@ -33,13 +34,13 @@ export const lookupRuntimeModel = (
   { runtimeId, id, provider }: RuntimeModelSelector,
 ) =>
   Effect.gen(function* () {
-    const call = client.callAs(catalog);
-    const started = yield* call("InitiateListModels", { params: { runtimeId } });
+    const call = client.sdkAs(catalog);
+    const started = yield* call(Multica.initiateListModels({ runtimeId }));
     const requestId = started.id;
     const settled = (status: string) => status !== "pending" && status !== "running";
     const result = settled(started.status)
       ? started
-      : yield* call("GetModelListRequest", { params: { runtimeId, requestId } }).pipe(
+      : yield* call(Multica.getListModelsResult({ runtimeId, requestId }), { read: true }).pipe(
           Effect.delay("500 millis"),
           Effect.repeat({
             schedule: Schedule.spaced("500 millis"),

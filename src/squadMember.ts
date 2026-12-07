@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema } from "effect";
@@ -12,15 +13,14 @@ type Member = typeof squadMemberRecord.Type;
 
 export function memberLifecycle(client: MulticaClient) {
   const lookup = (key: MembershipKey) =>
-    client.callAs(Schema.Array(squadMemberRecord))("ListSquadMembers", { params: { id: key.squadId } }).pipe(
+    client.sdkAs(Schema.Array(squadMemberRecord))(Multica.listSquadMembers({ squadId: key.squadId }), { read: true }).pipe(
       Effect.map((rows) => rows.find((row) => sameMembership(row, key))),
       Effect.catchIf((error) => error.status === 404, () => Effect.undefined),
     );
   const remove = (member: Member) =>
-    client.call("RemoveSquadMember", {
-      params: { id: member.squadId },
-      json: { member_type: member.memberType, member_id: member.memberId },
-    }).pipe(
+    client.sdk(Multica.removeSquadMember({
+      squadId: member.squadId, member_type: member.memberType, member_id: member.memberId,
+    })).pipe(
       Effect.asVoid,
       Effect.catchIf((error) => error.status === 404, () => Effect.undefined),
       Effect.catchIf((error) => error.status === 400 && member.memberType === "agent", (error) =>
@@ -42,13 +42,12 @@ export function memberLifecycle(client: MulticaClient) {
     }),
     reconcile: Effect.fn(function* ({ news, output }: { news: SquadMemberProps; output?: Member }) {
       const key = membershipKey(news);
-      const params = { id: key.squadId };
-      const json = { member_type: key.memberType, member_id: key.memberId, role: news.role ?? "" };
+      const json = { squadId: key.squadId, member_type: key.memberType, member_id: key.memberId, role: news.role ?? "" };
       let desired = yield* lookup(key);
       if (!desired) {
-        desired = yield* client.callAs(squadMemberRecord)("AddSquadMember", { params, json });
+        desired = yield* client.sdkAs(squadMemberRecord)(Multica.addSquadMember(json));
       } else if (desired.role !== json.role) {
-        desired = yield* client.callAs(squadMemberRecord)("UpdateSquadMemberRole", { params, json });
+        desired = yield* client.sdkAs(squadMemberRecord)(Multica.updateSquadMemberRole(json));
       }
       // A reference may resolve to a new ID only during apply.
       if (output && !sameMembership(key, output))

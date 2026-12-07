@@ -1,5 +1,6 @@
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Option, Schema as S, Stream } from "effect";
-import { MulticaError, type MulticaClient, type RequestOptions } from "./Client.ts";
+import { MulticaError, type MulticaClient, type RequestOptions, type SdkContext } from "./Client.ts";
 
 type Http = MulticaClient;
 export type Priority = "urgent" | "high" | "medium" | "low" | "none";
@@ -528,7 +529,7 @@ function field(value: unknown, key: string): unknown {
   if (value && typeof value === "object") return (value as Record<string, unknown>)[key];
 }
 
-const decode = <T>(schema: S.Decoder<T>, data: unknown, path: string) =>
+export const decode = <T>(schema: S.Decoder<T>, data: unknown, path: string) =>
   S.decodeUnknownEffect(schema)(data).pipe(
     Effect.mapError(
       () =>
@@ -538,45 +539,70 @@ const decode = <T>(schema: S.Decoder<T>, data: unknown, path: string) =>
     ),
   );
 
-export function wireFields(fields: object): Record<string, unknown> {
+type Snake<K extends string> = K extends `${infer Head}${infer Tail}`
+  ? `${Head extends Lowercase<Head> ? Head : `_${Lowercase<Head>}`}${Snake<Tail>}`
+  : K;
+type NestedRequest = "resourceRef" | "steps" | "subscribers" | "invocationTargets" | "resources" | "eventFilters" | "conditions";
+type WireValue<V> = V extends readonly (infer E)[] ? Wire<E>[] : V extends object ? Wire<V> : V;
+/** `T` with the snake_case keys {@link wireFields} produces. */
+export type Wire<T> = {
+  -readonly [K in keyof T as K extends string ? Snake<K> : K]: K extends NestedRequest ? WireValue<T[K]> : T[K];
+};
+
+const nestedRequests: ReadonlySet<string> = new Set<NestedRequest>(
+  ["steps", "subscribers", "invocationTargets", "resources", "eventFilters", "conditions"],
+);
+
+export function wireFields<T extends object>(fields: T): Wire<T> {
   return Object.fromEntries(
     Object.entries(fields).map(([key, value]) => {
       // These arrays contain Multica request objects. config and runtimeConfig
       // contain caller-defined keys, which must reach the server verbatim.
       if (key === "resourceRef" && value) return [wireKey(key), wireFields(value)];
-      if (Array.isArray(value) && ["steps", "subscribers", "invocationTargets", "resources", "eventFilters", "conditions"].includes(key)) {
+      if (Array.isArray(value) && nestedRequests.has(key)) {
         return [wireKey(key), value.map(wireFields)];
       }
       return [wireKey(key), value];
     }),
-  );
+  ) as Wire<T>;
 }
 
-function collection<Props extends object, Update extends object = Partial<Props>>() {
+type Sdk = Effect.Effect<unknown, unknown, SdkContext>;
+
+type WithoutNull<T> = { [K in keyof T]: Exclude<T[K], null> };
+export const withoutNulls = <T extends object>(fields: T) =>
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null)) as WithoutNull<T>;
+
+interface CollectionOperations<Props, Update> {
+  list: (query: Record<string, string | number | boolean | undefined>) => Sdk;
+  get: ((id: string) => Sdk) | { notInSdk: (id: string) => Effect.Effect<unknown, MulticaError> };
+  create: (props: Props) => Sdk;
+  update: (id: string, props: Update) => Sdk;
+  remove: (id: string) => Sdk;
+}
+
+function collection<Props extends object, Update extends object = Partial<Props>>(
+  operations: CollectionOperations<Props, Update>,
+) {
   return <T extends { id: string }>(
     client: Http,
-    path: string,
+    name: string,
     schema: S.Decoder<T>,
     options: {
       listKey?: string;
       detailKey?: string;
-      patch?: boolean;
-      archive?: boolean;
       pageSize?: number;
     } = {},
   ) => {
-    const itemPath = (id: string) => path + "/" + encodeURIComponent(id);
-    const record = (result: unknown) => decode(schema, result, path);
+    const record = (result: unknown) => decode(schema, result, name);
     const listPage = (query?: RequestOptions["query"]) =>
       client
-        .request("GET", path, {
-          query:
-            query &&
-            Object.fromEntries(Object.entries(query).map(([key, value]) => [wireKey(key), value])),
-        })
+        .sdk(operations.list(Object.fromEntries(
+          Object.entries(query ?? {}).map(([key, value]) => [wireKey(key), Array.isArray(value) ? value.join(",") : value]),
+        ) as Record<string, string | number | boolean | undefined>), { read: true })
         .pipe(
           Effect.flatMap((data) =>
-            decode(S.Array(schema), options.listKey ? field(data, options.listKey) : data, path),
+            decode(S.Array(schema), options.listKey ? field(data, options.listKey) : data, name),
           ),
         );
     return {
@@ -597,67 +623,87 @@ function collection<Props extends object, Update extends object = Partial<Props>
         );
       },
       get: (id: string) =>
-        client
-          .request("GET", itemPath(id))
+        ("notInSdk" in operations.get ? operations.get.notInSdk(id) : client.sdk(operations.get(id), { read: true }))
           .pipe(
             Effect.flatMap((data) =>
               record(options.detailKey ? field(data, options.detailKey) : data),
             ),
           ),
-      create: (props: Props) =>
-        client.request("POST", path, { json: wireFields(props) }).pipe(Effect.flatMap(record)),
-      update: (id: string, props: Update) =>
-        client
-          .request(options.patch ? "PATCH" : "PUT", itemPath(id), { json: wireFields(props) })
-          .pipe(Effect.flatMap(record)),
-      remove: (id: string) =>
-        client
-          .request(
-            options.archive ? "POST" : "DELETE",
-            itemPath(id) + (options.archive ? "/archive" : ""),
-          )
-          .pipe(Effect.asVoid),
+      create: (props: Props) => client.sdk(operations.create(props)).pipe(Effect.flatMap(record)),
+      update: (id: string, props: Update) => client.sdk(operations.update(id, props)).pipe(Effect.flatMap(record)),
+      remove: (id: string) => client.sdk(operations.remove(id)).pipe(Effect.asVoid),
     };
   };
 }
 
+type RuntimeProfileUpdate = Partial<Omit<RuntimeProfileProps, "runtimeType" | "protocolFamily">>;
+type SkillUpdate = Partial<SkillProps> & ({ baseRevision?: number; base_revision?: never } | { base_revision?: number; baseRevision?: never });
+
 export const api = (client: Http) => ({
-  runtimeProfiles: (workspaceId: string) => collection<RuntimeProfileProps, Partial<Omit<RuntimeProfileProps, "runtimeType" | "protocolFamily">>>()(
-    client, "/api/workspaces/" + encodeURIComponent(workspaceId) + "/runtime-profiles",
-    records.runtimeProfile, { listKey: "runtime_profiles", patch: true },
-  ),
-  agents: collection<AgentCreate, AgentUpdate>()(client, "/api/agents", records.agent, { archive: true }),
-  squads: collection<
-    SquadInput,
-    Partial<SquadInput> & SquadSettings
-  >()(client, "/api/squads", records.squad),
-  issues: collection<IssueInput & { labelIds?: string[] }, Partial<IssueInput>>()(client, "/api/issues", records.issue, {
-    listKey: "issues",
-    pageSize: 100,
-  }),
-  projects: collection<ProjectInput & { workflowId?: string | null; resources?: ProjectAttachment[] }, Partial<ProjectInput>>()(client, "/api/projects", records.project, {
-    listKey: "projects", pageSize: 100,
-  }),
-  skills: collection<SkillProps, Partial<SkillProps> & ({ baseRevision?: number; base_revision?: never } | { base_revision?: number; baseRevision?: never })>()(
-    client,
-    "/api/skills",
-    records.skill,
-  ),
-  labels: collection<LabelProps, Partial<Omit<LabelProps, "resourceType">>>()(
-    client,
-    "/api/labels",
-    records.label,
-    { listKey: "labels" },
-  ),
-  autopilots: collection<AutopilotInput, Partial<AutopilotInput> & { status?: AutopilotStatus }>()(client, "/api/autopilots", records.autopilot, {
-    listKey: "autopilots",
-    detailKey: "autopilot",
-    patch: true,
-  }),
-  issueWorkflows: collection<IssueWorkflowInput>()(
-    client,
-    "/api/issue-workflows",
-    records.issueWorkflow,
-    { listKey: "workflows", patch: true },
-  ),
+  runtimeProfiles: (workspaceId: string) => collection<RuntimeProfileProps, RuntimeProfileUpdate>({
+    list: () => Multica.listRuntimeProfiles({ workspaceId }),
+    get: { notInSdk: (profileId) => client.call("GetRuntimeProfile", { params: { id: workspaceId, profileId } }) },
+    create: (props) => Multica.createRuntimeProfile({ workspaceId, ...wireFields(props) }),
+    update: (profileId, props) => Multica.updateRuntimeProfile({ workspaceId, profileId, ...wireFields(props) }),
+    remove: (profileId) => Multica.deleteRuntimeProfile({ workspaceId, profileId }),
+  })(client, "runtime profiles", records.runtimeProfile, { listKey: "runtime_profiles" }),
+  agents: collection<AgentCreate, AgentUpdate>({
+    list: (query) => Multica.listAgents(query),
+    get: (id) => Multica.getAgent({ id }),
+    create: (props) => Multica.createAgent(wireFields(props)),
+    update: (id, props) => Multica.updateAgent({ id, ...wireFields(props) }),
+    remove: (id) => Multica.archiveAgent({ id }),
+  })(client, "agents", records.agent),
+  squads: collection<SquadInput, Partial<SquadInput> & SquadSettings>({
+    list: () => Multica.listSquads({}),
+    get: (id) => Multica.getSquad({ id }),
+    create: (props) => Multica.createSquad(wireFields(props)),
+    update: (id, props) => Multica.updateSquad({ id, ...wireFields(props) }),
+    remove: (id) => Multica.deleteSquad({ id }),
+  })(client, "squads", records.squad),
+  issues: collection<IssueInput & { labelIds?: string[] }, Partial<IssueInput>>({
+    list: (query) => Multica.listIssues(query),
+    get: (id) => Multica.getIssue({ id }),
+    create: (props) => Multica.createIssue(wireFields(props)),
+    update: (id, props) => Multica.updateIssue({ id, ...wireFields(props) }),
+    remove: (id) => Multica.deleteIssue({ id }),
+  })(client, "issues", records.issue, { listKey: "issues", pageSize: 100 }),
+  projects: collection<ProjectInput & { workflowId?: string | null; resources?: ProjectAttachment[] }, Partial<ProjectInput>>({
+    list: (query) => Multica.listProjects(query),
+    get: (id) => Multica.getProject({ id }),
+    create: (props) => {
+      const wire = withoutNulls(wireFields(props));
+      return Multica.createProject({ ...wire, resources: wire.resources?.map(withoutNulls) });
+    },
+    update: (id, props) => Multica.updateProject({ id, ...wireFields(props) }),
+    remove: (id) => Multica.deleteProject({ id }),
+  })(client, "projects", records.project, { listKey: "projects" }),
+  skills: collection<SkillProps, SkillUpdate>({
+    list: () => Multica.listSkills({}),
+    get: (id) => Multica.getSkill({ id }),
+    create: (props) => Multica.createSkill(wireFields(props)),
+    update: (id, props) => Multica.updateSkill({ id, ...wireFields(props) }),
+    remove: (id) => Multica.deleteSkill({ id }),
+  })(client, "skills", records.skill),
+  labels: collection<LabelProps, Partial<Omit<LabelProps, "resourceType">>>({
+    list: (query) => Multica.listLabels(query),
+    get: (id) => Multica.getLabel({ id }),
+    create: (props) => Multica.createLabel(wireFields(props)),
+    update: (id, props) => Multica.updateLabel({ id, ...wireFields(props) }),
+    remove: (id) => Multica.deleteLabel({ id }),
+  })(client, "labels", records.label, { listKey: "labels" }),
+  autopilots: collection<AutopilotInput, Partial<AutopilotInput> & { status?: AutopilotStatus }>({
+    list: (query) => Multica.listAutopilots(query),
+    get: (id) => Multica.getAutopilot({ id }),
+    create: (props) => Multica.createAutopilot(withoutNulls(wireFields(props))),
+    update: (id, props) => Multica.updateAutopilot({ id, ...wireFields(props) }),
+    remove: (id) => Multica.deleteAutopilot({ id }),
+  })(client, "autopilots", records.autopilot, { listKey: "autopilots", detailKey: "autopilot" }),
+  issueWorkflows: collection<IssueWorkflowInput>({
+    list: () => Multica.listIssueWorkflows({}),
+    get: { notInSdk: (id) => client.call("GetIssueWorkflow", { params: { id } }) },
+    create: (props) => Multica.createIssueWorkflow(wireFields(props)),
+    update: (id, props) => Multica.updateIssueWorkflow({ id, dry_run: false, ...wireFields(props) }),
+    remove: (id) => Multica.deleteIssueWorkflow({ id }),
+  })(client, "issue workflows", records.issueWorkflow, { listKey: "workflows" }),
 });

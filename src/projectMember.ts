@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
@@ -22,12 +23,12 @@ const matches = (a: ProjectMemberKey, b: ProjectMemberKey) => a.projectId === b.
 
 export function projectMemberLifecycle(client: MulticaClient) {
   const lookup = (key: ProjectMemberKey) =>
-    client.callAs(roster)("ListProjectMembers", { params: { id: key.projectId } }).pipe(
+    client.sdkAs(roster)(Multica.getProjectMembers({ id: key.projectId }), { read: true }).pipe(
       Effect.map(({ members }) => members.find((member) => matches(member, key))),
       Effect.catchIf((error) => error.status === 404, () => Effect.undefined),
     );
   const remove = (key: ProjectMemberKey) =>
-    client.call("RemoveProjectMember", { params: { id: key.projectId, userId: key.userId } }).pipe(
+    client.sdk(Multica.removeProjectMember({ id: key.projectId, userId: key.userId })).pipe(
       Effect.asVoid, Effect.catchIf((error) => error.status === 404, () => Effect.void),
     );
   return {
@@ -41,9 +42,7 @@ export function projectMemberLifecycle(client: MulticaClient) {
       const key = keyOf(news);
       let member = yield* lookup(key);
       if (!member) {
-        const { members } = yield* client.callAs(roster)("AddProjectMembers", {
-          params: { id: key.projectId }, json: { user_ids: [key.userId] },
-        });
+        const { members } = yield* client.sdkAs(roster)(Multica.addProjectMembers({ id: key.projectId, user_ids: [key.userId] }));
         member = members.find((row) => matches(row, key));
         if (!member) return yield* new MulticaError({ message: "Updated project roster omitted the requested member" });
       }

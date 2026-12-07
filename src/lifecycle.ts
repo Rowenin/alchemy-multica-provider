@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isDeepStrictEqual } from "node:util";
 import { Unowned } from "alchemy/AdoptPolicy";
 import { Effect, Schema as S } from "effect";
@@ -29,7 +30,7 @@ export const withoutMarker = <S extends string | null | undefined>(text: S): S =
 
 const me = S.Struct({ id: S.String });
 /** The token's user. */
-export const currentUser = (client: MulticaClient) => client.callAs(me)("GetMe").pipe(Effect.map((user) => user.id));
+export const currentUser = (client: MulticaClient) => client.sdkAs(me)(Multica.getMe({}), { read: true }).pipe(Effect.map((user) => user.id));
 
 /**
  * Finds what an unfinished create of `instanceId` made, by natural key. Multica

@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Schema as S } from "effect";
 import { records } from "./Api.ts";
 import { MulticaError, type MulticaClient } from "./Client.ts";
@@ -17,8 +18,8 @@ export const lookupWorkspaceMember = Effect.fn(function* (
   if (fields.length !== 1 || !field || typeof value !== "string" || !value.trim())
     return yield* new MulticaError({ message: "Select a workspace member by exactly one nonempty email, id, or name." });
   const workspaceId = yield* client.workspace;
-  const roster = yield* client.callAs(S.Array(records.workspaceMember))("ListMembersWithUser", {
-    params: { id: workspaceId }, headers: { "X-Client-Capabilities": "workspace-guests-v1" },
+  const roster = yield* client.sdkAs(S.Array(records.workspaceMember))(Multica.listMembers({ workspaceId }), {
+    read: true, headers: { "X-Client-Capabilities": "workspace-guests-v1" },
   });
   const target = value.trim().toLowerCase();
   const matches = roster.filter((member) => member[field].trim().toLowerCase() === target);
