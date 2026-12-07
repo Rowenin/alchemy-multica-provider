@@ -2,7 +2,7 @@ import { lazyCredentials } from "alchemy/Auth/Resolve";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { State } from "alchemy/State";
-import { Config, Context, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Config, Context, Effect, Layer, Option, Redacted, Schema, Semaphore } from "effect";
 import { pinnedWorkspace, selectWorkspace, workspaceRecord, type Workspace, type WorkspaceInput, type WorkspaceSelector } from "./workspace.ts";
 import {
   DEFAULT_SERVER_URL,
@@ -342,11 +342,15 @@ export const deferredClient = (target: Effect.Effect<ClientTarget, MulticaError>
     if (verify) yield* verify(workspace);
     return { ...settings, workspaceId: workspace.id };
   });
-  return build(
+  // Concurrent first uses share one resolution, so the workspace is listed,
+  // verified and logged once. A failure is not cached, so a later use retries.
+  const lock = Semaphore.makeUnsafe(1);
+  const once = lock.withPermit(
     Effect.suspend(() =>
       cached ? Effect.succeed(cached) : Effect.tap(resolve, (settings) => Effect.sync(() => { cached = settings; })),
     ),
   );
+  return build(Effect.suspend(() => (cached ? Effect.succeed(cached) : once)));
 };
 
 /** Selects the client's only visible workspace when it has none. */
