@@ -6,3 +6,4 @@ lib/
 .alchemy/
 .env
 *.tsbuildinfo
+.env.*
