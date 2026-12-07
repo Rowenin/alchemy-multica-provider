@@ -8,7 +8,7 @@ Use a Multica personal access token to manage agents, autopilots, issue workflow
 ## Install
 
 ```sh
-npm install alchemy-multica-provider@beta alchemy@2.0.0-beta.88 effect@4.2.0
+npm install alchemy-multica-provider@beta alchemy@2.0.0-beta.88 effect@4.2.1
 ```
 
 Under Node, Alchemy also needs `@effect/platform-node` in your project. Bun loads the package's TypeScript source directly; Node loads the compiled `lib/`.

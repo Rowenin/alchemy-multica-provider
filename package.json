@@ -53,14 +53,14 @@
   },
   "peerDependencies": {
     "alchemy": "2.0.0-beta.88",
-    "effect": "4.2.0"
+    "effect": "~4.2.0"
   },
   "devDependencies": {
     "@alchemy.run/test": "2.0.0-beta.88",
-    "@effect/platform-bun": "4.2.0",
+    "@effect/platform-bun": "4.2.1",
     "@types/bun": "1.4.3",
     "alchemy": "2.0.0-beta.88",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "typescript": "6.0.3"
   },
   "alchemy": {
