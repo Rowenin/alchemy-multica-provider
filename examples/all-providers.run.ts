@@ -54,7 +54,7 @@ export default Alchemy.Stack(
         {
           statusKey: "todo",
           handler: squad,
-          instructions: "Review the checklist before marking the release ready.",
+          instructions: Multica.prompt`Follow ${skill} before marking the release ready. Add ${label} to blockers.`,
         },
       ],
     });

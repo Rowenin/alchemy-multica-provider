@@ -76,6 +76,29 @@ export const Source = Multica.ProjectRepository("Source", {
 
 Alchemy yields `Roadmap` when it yields `Source`, so the plan creates the project first and destroys it last. The stack yields only the resources whose outputs it reads and the ones nothing else references; the examples below follow that convention. A yielded resource works in the same inputs. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
 
+### Mention resources in prompts
+
+Agent and squad `instructions`, an autopilot's `description`, an issue workflow step's `instructions` and a quick action's `prompt` also take `Multica.prompt`, a template that names other resources by their deployed name and ID:
+
+```ts
+export const Bug = Multica.Label("Bug", { name: "bug", color: "#d73a4a" });
+
+export const Triage = Multica.Agent("Triage", {
+  name: "Triage",
+  runtime,
+  instructions: Multica.prompt`
+    File the issue in ${Roadmap}, assigned to ${Core}.
+    Add ${Bug}.
+  `,
+});
+// File the issue in the "Roadmap" project (ID 0f3c…), assigned to the "Core" squad (ID 8a21…).
+// Add the "bug" label (ID 5d0e…).
+```
+
+Each mention renders as `the "<name>" <kind> (ID <id>)`, using a project's or autopilot's `title`, a runtime profile's `displayName` and every other resource's `name`. Workspace and project members render as `the "<name>" member (user ID <id>)`. A mention can be a declaration, a yielded resource, a lookup, an `Output`, a plain value, or a thunk such as `${() => Core}` when `Core` is declared later or in a module that imports this one. Mentioned resources become dependencies: the plan creates them first, and renaming one rewrites the text on the next deploy. Shared indentation and outer blank lines are removed.
+
+Two resources that mention each other through their props, such as an agent whose instructions mention the squad it leads, fail to plan with a `DeclarationCycleError`. Inside a stack program, ``yield* Multica.prompt`…` `` gives the rendered `Output<string>`.
+
 Top-level managed resources support lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Multica has no tags, and Alchemy writes no ownership marker into descriptions or labels. Where Multica has a field it does not show, Alchemy keeps ownership there: issue views use their display document, and remote skills `config.alchemy_instance_id`.
 
 When a create succeeded but its HTTP response was lost, the next deploy recovers it by natural key: an agent, squad, skill or workflow by name, a project or autopilot by title, a label by name and resource type, a profile by display name, and a trigger by its autopilot and configuration. Recovery runs only for a create the stage's records show as started and unfinished, and only matches objects the token's user created. If more than one matches, the deploy fails and names them rather than guess. A fresh create never claims an existing object by name; for agents, whose names are unique, an existing agent needs `--adopt`.

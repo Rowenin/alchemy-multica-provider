@@ -3,6 +3,7 @@ import { quickActionRecord } from "./Api.ts";
 import { MulticaError, type MulticaClient } from "./Client.ts";
 import { lifecycle, sameText } from "./lifecycle.ts";
 import { actor, type AgentOrSquad } from "./relationships.ts";
+import type { Prose } from "./prompt.ts";
 
 type Choice<New, Old> = (New & { [K in keyof Old]?: never }) | (Old & { [K in keyof New]?: never });
 
@@ -14,9 +15,9 @@ export type QuickActionProps = {
   /**
    * Comment posted on the issue when the action runs, sent verbatim. At most
    * 4000 characters. Multica rejects `{{…}}` template tokens and mentions of
-   * agents, squads, or people; issue links are allowed.
+   * agents, squads, or people; issue links are allowed. Takes a `Multica.prompt`.
    */
-  prompt: string;
+  prompt: Prose;
   /**
    * `public` puts the action in every member's list and needs a workspace owner
    * or admin, and a target every member can invoke. `private` shows it only to

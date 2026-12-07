@@ -1,5 +1,6 @@
 import { Effect, Option, Schema as S, Stream } from "effect";
 import { MulticaError, type MulticaClient, type RequestOptions } from "./Client.ts";
+import type { Prose } from "./prompt.ts";
 
 type Http = MulticaClient;
 export type Priority = "urgent" | "high" | "medium" | "low" | "none";
@@ -169,8 +170,8 @@ export interface AgentInput {
   runtimeId: string;
   /** Free-text description. Leaving it out clears it. */
   description?: string;
-  /** System instructions the agent receives on every task. */
-  instructions?: string;
+  /** System instructions the agent receives on every task. Takes a `Multica.prompt`. */
+  instructions?: Prose;
   /** Avatar image URL. */
   avatarUrl?: string;
   /** Model ID the runtime should use. Unset uses the runtime's default. */
@@ -221,8 +222,8 @@ export interface SquadInput {
   avatarUrl?: string;
 }
 export interface SquadSettings {
-  /** Instructions every squad member receives. */
-  instructions?: string;
+  /** Instructions every squad member receives. Takes a `Multica.prompt`. */
+  instructions?: Prose;
   /**
    * `leader` routes work through the leader. `direct` lets members hand off to each other.
    * @default "leader"
@@ -244,8 +245,8 @@ export interface SkillProps {
 export interface AutopilotInput {
   /** Autopilot title. */
   title: string;
-  /** Task prompt. Leaving it out clears it. */
-  description?: string;
+  /** Task prompt. Takes a `Multica.prompt`. Leaving it out clears it. */
+  description?: Prose;
   /** Project that receives created issues. `null` clears it. */
   projectId?: string | null;
   /** Kind of the assignee. */
@@ -291,8 +292,8 @@ export interface WorkflowHandoff {
     /** Agent, squad, or user ID, for those handler types. */
     id?: string;
   };
-  /** Instructions the handler receives for this step. */
-  instructions?: string;
+  /** Instructions the handler receives for this step. Takes a `Multica.prompt`. */
+  instructions?: Prose;
   /** Status key the handler moves the issue to when done. */
   nextStatusKey?: string;
   /** Status key the handler moves the issue back to when it rejects it. */
