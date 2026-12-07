@@ -34,7 +34,7 @@ test("switch workflow, remove members and unsubscribe without replacing the proj
   const news = { title: "Roadmap", workflow: "first", memberIds: ["reviewer"], visibility: "private" as const, subscribed: true };
   const instanceId = "project";
   const created = await Effect.runPromise(service.reconcile({ news, instanceId }));
-  expect(await Effect.runPromise(service.read({ instanceId }))).toEqual(created);
+  expect(await Effect.runPromise(service.read({ instanceId, olds: news }))).toEqual(created);
   const updated = await Effect.runPromise(service.reconcile({
     instanceId, output: created, olds: news, news: {
       ...news, memberIds: [], workflow: "second", subscribed: false, statusMapping: { backlog: "todo" },

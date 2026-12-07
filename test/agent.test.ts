@@ -85,22 +85,31 @@ test("recover an agent after a partial apply and reconcile its integrations on t
   expect(writes.filter((w) => w.path === "/a/archive")).toHaveLength(1);
 });
 
-test("a redeploy after destroy restores the archived Alchemy agent that holds the name", async () => {
+test("a redeploy after destroy restores the archived agent the token's user owns", async () => {
   const writes: string[] = [];
   const agent: Record<string, unknown> = {
-    id: "a", workspace_id: "w", name: "Review", runtime_id: "r", archived_at: "then",
+    id: "a", workspace_id: "w", name: "Review", runtime_id: "r", archived_at: "then", owner_id: "me",
     description: "[alchemy:instance=00000000000000000000000000000000]",
   };
   const service = agentLifecycle(makeClient({ token: "test", fetch: async (url, init) => {
+    if (url.pathname === "/api/me") return Response.json({ id: "me" });
     if (init.method === "GET") return url.pathname === "/api/agents" ? Response.json([agent]) : Response.json(agent);
-    writes.push(init.method + " " + url.pathname);
+    writes.push(init.method + " " + url.pathname + " " + (init.body ?? ""));
     if (url.pathname === "/api/agents/a/restore") agent.archived_at = null;
     else Object.assign(agent, JSON.parse(String(init.body)));
     return Response.json(agent);
   } }));
-  const restored = await Effect.runPromise(service.reconcile({
-    instanceId: "11111111111111111111111111111111", news: { name: "Review", runtime: "r" },
-  }));
-  expect(restored).toMatchObject({ id: "a", archivedAt: null, description: "[alchemy:instance=11111111111111111111111111111111]" });
-  expect(writes).toEqual(["POST /api/agents/a/restore", "PUT /api/agents/a"]);
+  const news = { name: "Review", runtime: "r" };
+  const restored = await Effect.runPromise(service.reconcile({ instanceId: "11111111111111111111111111111111", news }));
+  // The earlier version's marker is cleared, and no new one is written.
+  expect(restored).toMatchObject({ id: "a", archivedAt: null, description: "" });
+  expect(writes.map((w) => w.split(" ").slice(0, 2).join(" "))).toEqual(["POST /api/agents/a/restore", "PUT /api/agents/a"]);
+  expect(writes.join("\n")).not.toContain("alchemy:instance");
+
+  // Someone else's archived agent is not restored: the request is a plain create.
+  agent.archived_at = "then";
+  agent.owner_id = "someone-else";
+  writes.length = 0;
+  await Effect.runPromise(Effect.exit(service.reconcile({ instanceId: "22222222222222222222222222222222", news })));
+  expect(writes[0]).toStartWith("POST /api/agents ");
 });

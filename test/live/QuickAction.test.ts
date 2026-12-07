@@ -32,7 +32,7 @@ test.provider.skipIf(!live || !runtimeId)("quick action: create for an agent, ed
     expect(yield* find(first.id)).toMatchObject({
       assigneeType: "agent", assigneeId: first.agentId, visibility: "private", status: "active",
     });
-    expect((yield* find(first.id))?.description).toStartWith("Review the PR\n[alchemy:instance=");
+    expect((yield* find(first.id))?.description).toBe("Review the PR");
 
     const second = yield* stack.deploy(declare({ prompt: "List blocking problems first." }));
     expect(second.id).toBe(first.id);

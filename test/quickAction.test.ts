@@ -8,6 +8,7 @@ const server = (options: { loseCreate?: boolean } = {}) => {
   let lose = options.loseCreate ?? false;
   const fetch = async (url: URL, init: RequestInit) => {
     const body = init.body ? JSON.parse(String(init.body)) : {};
+    if (url.pathname === "/api/me") return Response.json({ id: "u" });
     if (init.method === "GET") {
       expect(url.pathname).toBe("/api/quick-actions");
       expect(url.searchParams.get("include_archived")).toBe("true");
@@ -50,7 +51,7 @@ test("a quick action is recovered after a lost create, updated in place, unassig
   const created = await Effect.runPromise(service.reconcile({ instanceId, news }));
   expect(created).toMatchObject({
     id: "qa1", name: "Review", prompt: "Review the linked PR.", assigneeType: "agent", assigneeId: "agent-1",
-    description: "Review the PR\n[alchemy:instance=" + instanceId + "]",
+    description: "Review the PR",
   });
   expect(await Effect.runPromise(service.reconcile({ instanceId, news, olds: news, output: created }))).toEqual(created);
   const squadNews = { name: "Review", prompt: "Review the linked PR.", assignee: squad, visibility: "private" as const };
@@ -64,7 +65,7 @@ test("a quick action is recovered after a lost create, updated in place, unassig
   expect(state.writes.filter((write) => write.startsWith("POST"))).toHaveLength(1);
   expect(state.writes.at(-2)).toBe("PATCH /api/quick-actions/qa1 " + JSON.stringify({
     name: "Review", prompt: "Review the linked PR.", visibility: "public",
-    description: "[alchemy:instance=" + instanceId + "]", assignee_type: "", assignee_id: "",
+    assignee_type: "", assignee_id: "",
   }));
   expect(state.writes.at(-1)).toBe("DELETE /api/quick-actions/qa1");
 });
@@ -81,12 +82,10 @@ test("an action archived in Multica stays archived across deploys", async () => 
   expect(state.writes.some((write) => write.includes("status"))).toBe(false);
 });
 
-test("a description that leaves no room for the marker fails before any request", async () => {
+test("a 200-character description is sent as written, with no Alchemy marker", async () => {
   const { state, service } = server();
-  const error = await Effect.runPromise(Effect.flip(service.reconcile({
-    instanceId, news: { name: "Long", prompt: "p", description: "x".repeat(149) },
-  })));
-  expect(error.message).toContain("at most 148 characters");
-  expect(state.writes).toEqual([]);
-  await Effect.runPromise(service.reconcile({ instanceId, news: { name: "Long", prompt: "p", description: "x".repeat(148) } }));
+  const description = "x".repeat(200);
+  const created = await Effect.runPromise(service.reconcile({ instanceId, news: { name: "Long", prompt: "p", description } }));
+  expect(created.description).toBe(description);
+  expect(state.writes.join("\n")).not.toContain("alchemy:instance");
 });

@@ -76,7 +76,13 @@ export const Source = Multica.ProjectRepository("Source", {
 
 Alchemy yields `Roadmap` when it yields `Source`, so the plan creates the project first and destroys it last. The stack yields only the resources whose outputs it reads and the ones nothing else references; the examples below follow that convention. A yielded resource works in the same inputs. The provider translates those references into Multica IDs when it sends the request. Explicit IDs use camelCase fields such as `projectId`. When upgrading a stack, rename snake_case props and output accessors to camelCase. Enum strings keep their Multica spelling, for example `executionMode: "create_issue"`.
 
-Top-level managed resources support lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Multica has no tags, so resources with descriptions carry an `[alchemy:instance=…]` marker at the end of their description (triggers use the label, issue views the display document, remote skills `config.alchemy_instance_id`). A retried deployment uses it to recover a create whose HTTP response was lost, and `alchemy unsafe nuke` uses it to find only Alchemy-owned objects. MCP servers carry no marker, so nuke never lists them.
+Top-level managed resources support lookup by UUID, for example `Multica.Project.lookup({ id: projectId })`. Multica has no tags, and Alchemy writes no ownership marker into descriptions or labels. Where Multica has a field it does not show, Alchemy keeps ownership there: issue views use their display document, and remote skills `config.alchemy_instance_id`.
+
+When a create succeeded but its HTTP response was lost, the next deploy recovers it by natural key: an agent, squad, skill or workflow by name, a project or autopilot by title, a label by name and resource type, a profile by display name, and a trigger by its autopilot and configuration. Recovery runs only for a create the stage's records show as started and unfinished, and only matches objects the token's user created. If more than one matches, the deploy fails and names them rather than guess. A fresh create never claims an existing object by name; for agents, whose names are unique, an existing agent needs `--adopt`.
+
+`alchemy unsafe nuke` deletes only the objects recorded in the stage's state. It cannot find objects whose records were lost.
+
+Objects created by 0.1.0-beta.0 through beta.3 still end in an `[alchemy:instance=…]` marker. The next update that touches the object removes it; until then, the marker alone never plans an update.
 
 Destroying an agent, squad, or autopilot archives it, because Multica's delete endpoints archive these. Agent names stay reserved after archive, so redeploying an agent with the same name restores the archived Alchemy agent instead of failing. Changing a label's resource type replaces the label.
 
@@ -362,7 +368,7 @@ return { endpoint: webhook.webhookUrl };
 
 Schedules accept a five-field Effect Cron at minute precision. A separate `timezone` overrides the zone on the Cron value. The default is UTC. Multica handles daylight-saving transitions. Omit `provider` for a general webhook, or set `provider: "github"` for GitHub deliveries. Explicit `"general"` and the legacy spelling `"generic"` select the same provider. Both support HMAC signing. GitHub webhooks prefer the GitHub delivery ID for deduplication.
 
-Change `status` to `"active"` to allow runs. Multica creates triggers enabled and accepts signing secrets in a second request. Creating the parent paused lets you finish configuring its triggers before activation. Webhook URLs and paths are redacted outputs. Set `eventFilters: []` to accept every event, or `signingSecret: null` to clear the secret. The provider appends an instance marker to each trigger label so a retry can recover a successful create whose response was lost. Each collaborator declaration manages one workspace member's write access. `subscribers` lists the members auto-subscribed to every issue the autopilot creates, as `WorkspaceMember` or `ProjectMember` references or user IDs; the stack owns the whole list, and removing it clears the list.
+Change `status` to `"active"` to allow runs. Multica creates triggers enabled and accepts signing secrets in a second request. Creating the parent paused lets you finish configuring its triggers before activation. Webhook URLs and paths are redacted outputs. Set `eventFilters: []` to accept every event, or `signingSecret: null` to clear the secret. Each collaborator declaration manages one workspace member's write access. `subscribers` lists the members auto-subscribed to every issue the autopilot creates, as `WorkspaceMember` or `ProjectMember` references or user IDs; the stack owns the whole list, and removing it clears the list.
 
 ## Quick actions
 
@@ -377,7 +383,7 @@ yield* Multica.QuickAction("Review", {
 });
 ```
 
-Actions are `public` by default, which needs an owner or admin token and an assignee every member may invoke; `visibility: "private"` shows the action only to the token's user. Multica sends the prompt verbatim, and rejects `{{…}}` tokens and mentions of agents, squads, or people. Names are at most 32 characters, and a workspace has at most 30 active actions. Alchemy's ownership marker leaves 148 characters for `description`. Destroying the resource deletes the action; archiving is left to the Multica UI.
+Actions are `public` by default, which needs an owner or admin token and an assignee every member may invoke; `visibility: "private"` shows the action only to the token's user. Multica sends the prompt verbatim, and rejects `{{…}}` tokens and mentions of agents, squads, or people. Names are at most 32 characters, and a workspace has at most 30 active actions. `description` is at most 200 characters. Destroying the resource deletes the action; archiving is left to the Multica UI.
 
 ## Call agents from a Worker or Function
 

@@ -1,7 +1,7 @@
 import { Effect, Schema as S } from "effect";
 import { quickActionRecord } from "./Api.ts";
 import { MulticaError, type MulticaClient } from "./Client.ts";
-import { instanceMarker, lifecycle } from "./lifecycle.ts";
+import { lifecycle, sameText } from "./lifecycle.ts";
 import { actor, type AgentOrSquad } from "./relationships.ts";
 
 type Choice<New, Old> = (New & { [K in keyof Old]?: never }) | (Old & { [K in keyof New]?: never });
@@ -9,10 +9,7 @@ type Choice<New, Old> = (New & { [K in keyof Old]?: never }) | (Old & { [K in ke
 export type QuickActionProps = {
   /** Name shown on the action. At most 32 characters. */
   name: string;
-  /**
-   * Free-text description. Alchemy appends its instance marker, so at most 148
-   * characters remain of Multica's 200.
-   */
+  /** Free-text description. At most 200 characters. */
   description?: string;
   /**
    * Comment posted on the issue when the action runs, sent verbatim. At most
@@ -44,8 +41,6 @@ type Wire = {
 
 type QuickAction = typeof quickActionRecord.Type;
 
-const markerRoom = 200 - instanceMarker("0".repeat(32)).length - 1;
-
 export const quickActionInput = ({ assignee, name, prompt, ...props }: QuickActionProps): Wire => ({
   ...props,
   name: name.trim(),
@@ -63,21 +58,21 @@ export function quickActionLifecycle(client: MulticaClient) {
       const row = rows.find((entry) => entry.id === id);
       return row ? Effect.succeed(row) : Effect.fail(new MulticaError({ message: "quick action not found", status: 404 }));
     }));
-  const service = lifecycle<Wire, QuickAction>({
+  const service = lifecycle<Wire, QuickAction, { name: string }>({
     get,
     create: (props) => client.callAs(quickActionRecord)("CreateQuickAction", { json: wire(props) }),
     update: (id, props) => client.callAs(quickActionRecord)("UpdateQuickAction", { params: { id }, json: wire(props) }),
     remove: (id) => client.call("DeleteQuickAction", { params: { id } }).pipe(Effect.asVoid),
-  }, list, undefined, () => true);
+  }, list, {
+    client, type: "Multica.QuickAction", noun: "quick action", active: () => true,
+    creator: (row) => row.createdById,
+    matches: (props: { name: string }) => (row) => row.status === "active" && sameText(row.name, props.name),
+  });
   return {
     ...service,
     reconcile: Effect.fn(function* (args: {
       instanceId: string; news: QuickActionProps; olds?: QuickActionProps; output?: QuickAction;
     }) {
-      if ((args.news.description?.trim().length ?? 0) > markerRoom)
-        return yield* new MulticaError({
-          message: `Multica: a quick action description can be at most ${markerRoom} characters; Alchemy's ownership marker takes the rest of Multica's 200.`,
-        });
       const news = quickActionInput(args.news);
       const old = args.olds && quickActionInput(args.olds);
       return yield* service.reconcile({ ...args, news: {

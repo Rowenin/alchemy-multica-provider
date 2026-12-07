@@ -2,7 +2,7 @@ import { Effect, Redacted, Schema as S } from "effect";
 import type { Input } from "alchemy/Input";
 import { api, records, wireFields } from "./Api.ts";
 import type { MulticaClient } from "./Client.ts";
-import { lifecycle, markedInstance } from "./lifecycle.ts";
+import { currentUser, lifecycle, sameText } from "./lifecycle.ts";
 import { agentInput, id as resourceId, type AgentProps, type RuntimeSkillOverride } from "./relationships.ts";
 
 type Client = MulticaClient;
@@ -93,18 +93,29 @@ export function agentLifecycle(client: Client) {
       yield* syncOverrides(client, row, disabledRuntimeSkills ?? [], old?.runtimeId === row.runtimeId ? old.disabledRuntimeSkills ?? [] : []);
     return env || skillIds || disabledRuntimeSkills || old?.disabledRuntimeSkills || apps ? yield* agents.get(row.id) : row;
   });
+  // multica server/internal/handler/agent.go: names stay reserved after archive, so
+  // reuse an archived agent with the name when the token's user owns it.
+  const dormant = Effect.fn(function* (name: string) {
+    const archived = (yield* list()).filter((row) => row.archivedAt && sameText(row.name, name));
+    if (!archived.length) return undefined;
+    const user = yield* currentUser(client);
+    return archived.find((row) => row.ownerId === user);
+  });
+  const attempted = new Set<string>();
   const service = (old?: Desired) => lifecycle({
     ...agents,
-    // multica server/internal/handler/agent.go: names stay reserved after archive, so reuse an archived Alchemy agent.
-    create: (news: Desired) => list().pipe(
-      Effect.map((rows) => rows.find((row) => row.archivedAt && row.name === news.name.trim() && markedInstance(row.description))),
-      Effect.flatMap((dormant) => dormant
-        ? apply(dormant.id, news, old, true)
+    create: (news: Desired) => dormant(news.name).pipe(
+      Effect.flatMap((row) => row
+        ? apply(row.id, { ...news, description: news.description ?? (row.description ? "" : undefined) }, old, true)
         : apply(undefined, news, old)),
     ),
     update: (id: string, news: Desired) => apply(id, news, old),
     remove: (id: string) => agents.get(id).pipe(Effect.flatMap((row) => row.archivedAt ? Effect.void : agents.remove(id))),
-  }, list, undefined, () => true);
+  }, list, {
+    client, type: "Multica.Agent", noun: "agent", active: () => true, unique: true, attempted,
+    creator: (row) => row.ownerId,
+    matches: (props: { name: string }) => (row) => sameText(row.name, props.name),
+  });
   const base = service();
   return {
     ...base,

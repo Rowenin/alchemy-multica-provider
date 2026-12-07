@@ -4,7 +4,7 @@ import { Effect, Schema as S } from "effect";
 import { api, records, wireFields, type RuntimeProfileProps } from "./Api.ts";
 import type { MulticaClient, MulticaError } from "./Client.ts";
 import type { Runtime } from "./Providers.ts";
-import { lifecycle } from "./lifecycle.ts";
+import { lifecycle, sameText } from "./lifecycle.ts";
 import { id } from "./relationships.ts";
 
 type Client = MulticaClient;
@@ -20,7 +20,10 @@ export function runtimeProfileLifecycle(client: Client) {
     update: (id: string, { runtimeType, protocolFamily, ...mutable }: RuntimeProfileProps) =>
       profiles((p) => p.update(id, mutable)),
     remove: (id: string) => profiles((p) => p.remove(id)),
-  }, () => profiles((p) => p.listPage()));
+  }, () => profiles((p) => p.listPage()), {
+    client, type: "Multica.RuntimeProfile", noun: "runtime profile", creator: (row) => row.createdBy,
+    matches: (props: { displayName: string }) => (row) => sameText(row.displayName, props.displayName),
+  });
   return {
     ...service,
     diff: ({ news, output }: { news: Input<RuntimeProfileProps>; output?: Profile }) => Effect.sync(() => {

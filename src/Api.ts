@@ -10,7 +10,7 @@ export type RuntimeProfileProps = {
   daemonId?: string;
   /** Executable the daemon launches, for example `claude` or `codex`. */
   commandName: string;
-  /** Free-text description. Alchemy appends its instance marker to it. */
+  /** Free-text description. Leaving it out clears it. */
   description?: string;
   /** Arguments passed to the command on every launch. */
   fixedArgs?: string[];
@@ -36,7 +36,7 @@ export interface LabelProps {
   name: string;
   /** Hex color, for example `#3478b9`. */
   color: string;
-  /** Free-text description. Alchemy appends its instance marker to it. */
+  /** Free-text description. Leaving it out clears it. */
   description?: string;
   /**
    * What the label applies to. Changing it replaces the label.
@@ -81,7 +81,7 @@ export type ProjectAttachment = {
 export interface ProjectInput {
   /** Project title. */
   title: string;
-  /** Free-text description. Alchemy appends its instance marker to it. */
+  /** Free-text description. Leaving it out clears it. */
   description?: string;
   /** Emoji or icon name. `null` clears it. */
   icon?: string | null;
@@ -167,7 +167,7 @@ export interface AgentInput {
   name: string;
   /** Runtime that runs the agent's tasks. */
   runtimeId: string;
-  /** Free-text description. Alchemy appends its instance marker to it. */
+  /** Free-text description. Leaving it out clears it. */
   description?: string;
   /** System instructions the agent receives on every task. */
   instructions?: string;
@@ -215,7 +215,7 @@ export interface SquadInput {
   name: string;
   /** Agent ID of the squad leader. */
   leaderId: string;
-  /** Free-text description. Alchemy appends its instance marker to it. */
+  /** Free-text description. Leaving it out clears it. */
   description?: string;
   /** Avatar image URL. */
   avatarUrl?: string;
@@ -232,7 +232,7 @@ export interface SquadSettings {
 export interface SkillProps {
   /** Skill name. */
   name: string;
-  /** Free-text description. Alchemy appends its instance marker to it. */
+  /** Free-text description. Leaving it out clears it. */
   description?: string;
   /** `SKILL.md` content. */
   content?: string;
@@ -244,7 +244,7 @@ export interface SkillProps {
 export interface AutopilotInput {
   /** Autopilot title. */
   title: string;
-  /** Task prompt. Alchemy appends its instance marker to it. */
+  /** Task prompt. Leaving it out clears it. */
   description?: string;
   /** Project that receives created issues. `null` clears it. */
   projectId?: string | null;
@@ -302,7 +302,7 @@ export interface WorkflowHandoff {
 export interface IssueWorkflowInput {
   /** Workflow name. */
   name: string;
-  /** Free-text description. Alchemy appends its instance marker to it. */
+  /** Free-text description. Leaving it out clears it. */
   description?: string;
   /** Board columns in order. Supplying it replaces the column configuration. */
   steps?: (WorkflowStepStatus & WorkflowHandoff)[];

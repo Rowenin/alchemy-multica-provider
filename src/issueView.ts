@@ -118,7 +118,12 @@ export function issueViewLifecycle(client: Client) {
   };
   return {
     stables: ["id"] as "id"[],
-    list: () => list().pipe(Effect.map((rows) => rows.filter((row) => typeof row.display[marker] === "string"))),
+    // alchemy unsafe nuke: only views this stage's records hold.
+    list: Effect.fn(function* () {
+      const recorded = client.stage ? yield* client.stage.recorded("Multica.IssueView") : [];
+      const ids = new Set(recorded.map((attr) => attr.id));
+      return ids.size ? (yield* list()).filter((row) => ids.has(row.id)) : [];
+    }),
     lookup, read,
     diff: ({ output, news, instanceId }: { output?: View; news: Input<IssueViewProps>; instanceId: string }) => Effect.sync(() => {
       if (!output) return;

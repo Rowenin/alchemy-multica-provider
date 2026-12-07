@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { stringify as stringifyYaml } from "yaml";
 import { api, records, type SkillProps } from "./Api.ts";
 import { MulticaError, type MulticaClient } from "./Client.ts";
-import { instanceMarker, lifecycle } from "./lifecycle.ts";
+import { lifecycle, sameText } from "./lifecycle.ts";
 
 type RemoteSkill = {
   type: "github" | "skills_sh" | "clawhub";
@@ -108,14 +108,15 @@ const configObject = (value: unknown): Record<string, unknown> =>
 
 export function skillLifecycle(client: MulticaClient) {
   const skills = api(client).skills;
-  const service = lifecycle(
-    skills,
-    () => skills.listPage(),
-    (record) => {
+  const service = lifecycle(skills, () => skills.listPage(), {
+    client, type: "Multica.Skill", noun: "skill", creator: (row) => row.createdBy,
+    matches: (props: { name: string }) => (row) => sameText(row.name, props.name),
+    // Remote skills keep their ownership stamp in config, which Multica does not show.
+    owner: (record) => {
       const owner = configObject(record.config).alchemy_instance_id;
       return typeof owner === "string" ? owner : undefined;
     },
-  );
+  });
   const refresh = client.callAs(records.skill);
 
   return {
@@ -135,11 +136,11 @@ export function skillLifecycle(client: MulticaClient) {
         });
       }
 
-      const found = yield* service.read(input);
+      const found = yield* service.read({ output: input.output, olds: news, instanceId });
       // Recovery can return a list summary, which omits the revision.
       const current = found && found.revision === undefined ? yield* skills.get(found.id) : found;
-      const marked = (value?: string | null) =>
-        [value, instanceMarker(instanceId)].filter(Boolean).join("\n");
+      // Leaving the description out clears it, which also drops the stamp earlier versions wrote.
+      const tidied = description ?? (current?.description ? "" : undefined);
       const { alchemy_instance_id: owner, origin: _origin, ...otherConfig } =
         configObject(current?.config);
 
@@ -152,11 +153,12 @@ export function skillLifecycle(client: MulticaClient) {
         };
         const target = current
           ? yield* skills.update(current.id, { config: sourceConfig, baseRevision: current.revision })
-          : yield* skills.create({ name, description: marked(description), config: sourceConfig });
+          : yield* skills.create({ name, description, config: sourceConfig });
         const imported = yield* refresh("RefreshSkill", { params: { id: target.id } });
+        if (imported.name === name && (description === undefined || imported.description === description)) return imported;
         return yield* skills.update(target.id, {
           name,
-          description: marked(description ?? imported.description),
+          description: description ?? imported.description ?? undefined,
           baseRevision: imported.revision,
         });
       }
@@ -168,7 +170,7 @@ export function skillLifecycle(client: MulticaClient) {
       const resetBundle = wasRemote || wasBundle;
       const desired: SkillProps = {
         name,
-        description: marked(description),
+        description: tidied,
         config: config ?? (olds?.config !== undefined ? {} : wasRemote ? otherConfig : undefined),
         content: typeof content === "string" ? content : resetBundle || oldContent !== undefined ? "" : undefined,
         files: files ?? (resetBundle || olds?.files !== undefined ? [] : undefined),
@@ -185,7 +187,7 @@ export function skillLifecycle(client: MulticaClient) {
         }
         const yaml = stringifyYaml(source.frontmatter, { version: "1.1", lineWidth: 0 });
         desired.content = `---\n${yaml}---\n\n${source.body}`;
-        desired.description = marked(description ?? source.frontmatter.description);
+        desired.description = description ?? source.frontmatter.description;
         desired.files = paths.map((path) => ({ path, content: supportingFiles[path]! }));
       }
       return current

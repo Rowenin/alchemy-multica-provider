@@ -72,10 +72,19 @@ test("recover a lost create response, update the same UUID, and handle repeated 
     },
   });
   const labels = api(client).labels;
-  const service = lifecycle(labels, () => labels.listPage());
+  const service = lifecycle(labels, () => labels.listPage(), {
+    client, type: "Multica.Label", noun: "label",
+    matches: (props: { name: string }) => (row) => row.name === props.name,
+  });
   const input = { news: { name: "bug", color: "#abcdef" }, instanceId: "instance" };
   await Effect.runPromise(Effect.flip(service.reconcile(input)));
-  const result = await Effect.runPromise(service.reconcile(input));
+  // A fresh create elsewhere never claims the label by its name.
+  expect(await Effect.runPromise(service.read({ olds: input.news, instanceId: "other" }))).toBeUndefined();
+  // The engine reads the interrupted instance again and gets the label back by name.
+  const recovered = await Effect.runPromise(service.read({ olds: input.news, instanceId: "instance" }));
+  expect(recovered).toMatchObject({ id: "1", name: "bug" });
+  expect(JSON.stringify([...rows.values()])).not.toContain("alchemy:instance");
+  const result = await Effect.runPromise(service.reconcile({ ...input, output: recovered }));
   expect(creates).toBe(1);
   expect(result.id).toBe("1");
   const changed = await Effect.runPromise(
@@ -102,7 +111,9 @@ test("an authorization failure during refresh never causes a create or delete", 
       },
     }),
   ).labels;
-  const service = lifecycle(labels, () => labels.listPage());
+  const service = lifecycle(labels, () => labels.listPage(), {
+    client: makeClient({ token: "fixture" }), type: "Multica.Label", noun: "label", matches: () => () => true,
+  });
   const output = { id: "label", workspaceId: "workspace", name: "bug", color: "#abcdef" };
   const error = await Effect.runPromise(
     Effect.flip(service.reconcile({ news: output, output, instanceId: "instance" })),
@@ -165,7 +176,7 @@ test("recover a remote skill after a lost refresh response and change its source
   const imported = await Effect.runPromise(service.reconcile({ news, instanceId }));
   expect(creates).toBe(1);
   expect(imported.name).toBe("managed-name");
-  expect(imported.description).toBe("Upstream description\n[alchemy:instance=instance]");
+  expect(imported.description).toBe("Upstream description");
   expect(row?.files.map((file) => file.path)).toEqual(["references/how.md"]);
 
   const updated = await Effect.runPromise(service.reconcile({
@@ -250,7 +261,7 @@ test("skill bundles update supporting files and inline front matter round-trips 
     expect(parseYaml(yaml, { version: "1.1" })).toEqual(frontmatter);
     expect(markdown).toBe(body);
     expect(writes[2]).toMatchObject({
-      description: `${frontmatter.description}\n[alchemy:instance=instance]`,
+      description: frontmatter.description,
       files: [
         { path: "assets/report.md", content: "Report" },
         { path: "references/guide.md", content: "Guide" },

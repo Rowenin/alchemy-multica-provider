@@ -33,7 +33,7 @@ test("squad creation recovers before applying update-only settings", async () =>
   const args = { news, instanceId: "instance" };
   await Effect.runPromise(Effect.flip(service.reconcile(args)));
   const output = await Effect.runPromise(service.reconcile(args));
-  expect(posts).toEqual([{ name: "Team", leader_id: "a", description: "[alchemy:instance=instance]" }]);
+  expect(posts).toEqual([{ name: "Team", leader_id: "a" }]);
   expect(output).toMatchObject({ instructions: "Review releases", handoffMode: "direct" });
   const reset = await Effect.runPromise(service.reconcile({ ...args, news: original, olds: news, output }));
   expect(reset).toMatchObject({ instructions: "", handoffMode: "leader" });
