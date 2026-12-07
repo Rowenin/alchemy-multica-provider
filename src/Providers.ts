@@ -23,7 +23,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { declarable, type Declared, type DeclaredProps } from "./declared.ts";
 import { Effect, Layer, Schema as S, Stream } from "effect";
-import { api, records, projectFolderRecord, quickActionRecord, projectMemberRecord, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
+import { api, records, propertyRecord, projectFolderRecord, quickActionRecord, projectMemberRecord, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
 import {
   Client,
   MulticaError,
@@ -40,6 +40,9 @@ import { lookupWorkspaceMember, type WorkspaceMemberSelector } from "./workspace
 import { projectMemberLifecycle, type ProjectMemberKey, type ProjectMemberProps } from "./projectMember.ts";
 import { projectLifecycle } from "./project.ts";
 import { quickActionLifecycle, type QuickActionProps } from "./quickAction.ts";
+import { propertyLifecycle, type OptionPropertyType, type PropertyBaseProps, type PropertyOptionProps, type PropertyProps, type PropertyType } from "./property.ts";
+import { propertyOption } from "./prompt.ts";
+import { propertyFilter } from "./issueViewQuery.ts";
 import { projectFolderLifecycle, type ProjectFolderProps, type ProjectFolderSelector } from "./projectFolder.ts";
 import { labelAssignmentLifecycle } from "./labelAssignment.ts";
 import { attachmentLifecycle } from "./projectResource.ts";
@@ -373,6 +376,134 @@ export type QuickAction = Resource<
 export const QuickAction = declarable<QuickAction>()(Resource<QuickAction>("Multica.QuickAction"));
 export const QuickActionProvider = () =>
   Provider.effect(QuickAction, Client.use((client) => Effect.succeed(quickActionLifecycle(client))));
+
+export type Property<Type extends PropertyType = PropertyType, Options extends string = string> = Resource<
+  "Multica.Property", PropertyProps<Type, Options>, typeof propertyRecord.Type, never, Providers, { id: string }
+>;
+export declare namespace Property {
+  /** A `Property.Select` with these option names. */
+  type Select<Options extends string = string> = Property<"select", Options>;
+  /** A `Property.MultiSelect` with these option names. */
+  type MultiSelect<Options extends string = string> = Property<"multi_select", Options>;
+  type Text = Property<"text", never>;
+  type Number = Property<"number", never>;
+  type Date = Property<"date", never>;
+  type Checkbox = Property<"checkbox", never>;
+  type Url = Property<"url", never>;
+  type Member = Property<"actor", never>;
+  type Members = Property<"multi_actor", never>;
+  type TextList = Property<"multi_text", never>;
+  type UrlList = Property<"multi_url", never>;
+}
+const propertyResource = declarable<Property>()(Resource<Property>("Multica.Property"));
+type Declare<Type extends PropertyType> = (id: string, props: DeclaredProps<PropertyBaseProps>) =>
+  Effect.Effect<Property<Type, never>, never, Providers>;
+type DeclareOptions<Type extends OptionPropertyType> = <const Options extends string>(
+  id: string,
+  props: DeclaredProps<PropertyBaseProps> & { options: PropertyOptionProps<Options>[] },
+) => Effect.Effect<Property<Type, Options>, never, Providers>;
+const declareProperty = (type: PropertyType) => (id: string, props: object) =>
+  propertyResource(id, { ...props, type } as DeclaredProps<PropertyProps>);
+
+/**
+ * Custom issue properties: typed fields, such as Severity or Environment, that
+ * every issue in the workspace can carry. Each value type has its own
+ * constructor, and the declaration's TypeScript type records the type and, for
+ * `Select` and `MultiSelect`, the option names. {@link Property.option} and
+ * {@link Property.filter} take only values that fit the property.
+ *
+ * Mention a property in a {@link prompt} to tell an agent how to fill it in: it
+ * renders with its ID, type, and allowed values, including each option's ID.
+ *
+ * Multica has no property delete. Destroying the resource archives the property,
+ * which hides it from pickers and keeps the values issues already have. Property
+ * names stay taken while archived, so declaring the name again restores that
+ * property. Options are matched by name across deploys, so they keep their IDs
+ * and the issues that use them.
+ *
+ * :::caution
+ * Switching a property to another constructor replaces it and archives the old
+ * one. Archived properties keep their names, so the replacement needs a new
+ * `name` too. Multica allows 20 active properties per workspace, and only a human
+ * workspace owner or admin can manage them, so an agent's token cannot deploy
+ * them. Removing or renaming an option that issues still use fails until those
+ * issues are changed.
+ * :::
+ *
+ * ### Declaring properties
+ * **Example:** Select property
+ * ```typescript
+ * const Severity = Multica.Property.Select("Severity", {
+ *   name: "Severity",
+ *   icon: "circle-alert",
+ *   options: [
+ *     { name: "Critical", color: "#d73a4a" },
+ *     { name: "Minor", color: "#8b949e" },
+ *   ],
+ * });
+ * ```
+ *
+ * **Example:** Other types
+ * ```typescript
+ * const Launch = Multica.Property.Date("Launch", { name: "Launch date" });
+ * const Estimate = Multica.Property.Number("Estimate", { name: "Estimate" });
+ * const Owner = Multica.Property.Member("Owner", { name: "Owner" });
+ * ```
+ *
+ * ### Using a property
+ * **Example:** Tell an agent how to set it
+ * ```typescript
+ * instructions: Multica.prompt`
+ *   Set ${Severity} on every bug. Use ${Multica.Property.option(Severity, "Critical")} only for outages.
+ * `,
+ * // Set the "Severity" property (ID 7c1e…; value: one of "Critical" (option ID 52aa…), "Minor" (option ID 0b9d…)) on every bug.
+ * // Use "Critical" (option ID 52aa…) only for outages.
+ * ```
+ *
+ * **Example:** Filter a view by it
+ * ```typescript
+ * yield* Multica.IssueView("Critical", {
+ *   name: "Critical",
+ *   query: { propertyFilters: [
+ *     Multica.Property.filter(Severity, ["Critical"]),
+ *     Multica.Property.filter(Estimate, [{ op: "gte", value: 3 }]),
+ *   ] },
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
+export const Property = {
+  /** A single choice from a fixed option list. */
+  Select: declareProperty("select") as DeclareOptions<"select">,
+  /** Any number of choices from a fixed option list. */
+  MultiSelect: declareProperty("multi_select") as DeclareOptions<"multi_select">,
+  /** Free text. */
+  Text: declareProperty("text") as Declare<"text">,
+  /** A number. */
+  Number: declareProperty("number") as Declare<"number">,
+  /** A date, stored as `YYYY-MM-DD`. */
+  Date: declareProperty("date") as Declare<"date">,
+  /** True or false. */
+  Checkbox: declareProperty("checkbox") as Declare<"checkbox">,
+  /** A URL. */
+  Url: declareProperty("url") as Declare<"url">,
+  /** One workspace member. Multica calls this type `actor`. */
+  Member: declareProperty("actor") as Declare<"actor">,
+  /** Any number of workspace members. Multica calls this type `multi_actor`. */
+  Members: declareProperty("multi_actor") as Declare<"multi_actor">,
+  /** A list of text values. Multica calls this type `multi_text`. */
+  TextList: declareProperty("multi_text") as Declare<"multi_text">,
+  /** A list of URLs. Multica calls this type `multi_url`. */
+  UrlList: declareProperty("multi_url") as Declare<"multi_url">,
+  option: propertyOption,
+  filter: propertyFilter,
+  /** References an existing property by ID. */
+  lookup: propertyResource.lookup,
+};
+export const PropertyProvider = () =>
+  Provider.effect(propertyResource, Client.use((client) => Effect.succeed(propertyLifecycle(client))));
 
 export type ProjectFolder = Resource<
   "Multica.ProjectFolder", ProjectFolderProps, typeof projectFolderRecord.Type, never, Providers, ProjectFolderSelector
@@ -1545,6 +1676,7 @@ export const providers = (options?: ClientOptions) =>
       ProjectFolder,
       ProjectMember,
       QuickAction,
+      propertyResource,
       ProjectResource,
       Skill,
       Squad,
@@ -1576,6 +1708,7 @@ export const providers = (options?: ClientOptions) =>
         ProjectFolderProvider(),
         ProjectMemberProvider(),
         QuickActionProvider(),
+        PropertyProvider(),
         ProjectResourceProvider(),
         SkillProvider(),
         SquadProvider(),

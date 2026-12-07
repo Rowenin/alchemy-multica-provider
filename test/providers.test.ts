@@ -32,6 +32,7 @@ test("registered providers include every managed resource", async () => {
       "ProjectFolder",
       "ProjectMember",
       "ProjectResource",
+      "Property",
       "QuickAction",
       "Runtime",
       "RuntimeModel",

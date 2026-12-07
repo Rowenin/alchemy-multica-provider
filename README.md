@@ -315,6 +315,67 @@ const skill = yield* api(client).skills.get(summary.id);
 yield* api(client).skills.update(skill.id, { description: "Review changes", baseRevision: skill.revision });
 ```
 
+## Custom issue properties
+
+`Multica.Property` has one constructor per value type. Each declares a typed field that every issue in the workspace can carry, such as Severity or Environment, and the declaration's TypeScript type records the type and, for selects, the option names:
+
+```ts
+export const Severity = Multica.Property.Select("Severity", {
+  name: "Severity",
+  icon: "circle-alert",
+  options: [
+    { name: "Critical", color: "#d73a4a" },
+    { name: "Minor", color: "#8b949e" },
+  ],
+});
+export const Launch = Multica.Property.Date("Launch", { name: "Launch date" });
+export const Estimate = Multica.Property.Number("Estimate", { name: "Estimate" });
+```
+
+| Constructor | Value | Multica type |
+| --- | --- | --- |
+| `Select`, `MultiSelect` | one or any of the declared `options` | `select`, `multi_select` |
+| `Text`, `Url` | text, a URL | `text`, `url` |
+| `Number` | a number | `number` |
+| `Date` | a `YYYY-MM-DD` date | `date` |
+| `Checkbox` | true or false | `checkbox` |
+| `Member`, `Members` | one or any workspace members | `actor`, `multi_actor` |
+| `TextList`, `UrlList` | lists of text or URLs | `multi_text`, `multi_url` |
+
+`Select` and `MultiSelect` require 1 to 200 options; the other constructors take none. `Multica.Property.lookup({ id })` references an existing property.
+
+Mentioning a property in `Multica.prompt` gives an agent what it needs to set the value: the property's ID, its type, and the values it takes, with each option's ID. `Multica.Property.option(Severity, "Critical")` names one option, and TypeScript rejects a name the property does not declare:
+
+```ts
+instructions: Multica.prompt`
+  Set ${Severity} on every bug, and ${Multica.Property.option(Severity, "Critical")} only for outages.
+  Fill in ${Launch} when the issue names a release.
+`,
+// Set the "Severity" property (ID 7c1e…; value: one of "Critical" (option ID 52aa…), "Minor" (option ID 0b9d…)) on every bug, and "Critical" (option ID 52aa…) only for outages.
+// Fill in the "Launch date" property (ID 9e40…; value: a date, YYYY-MM-DD) when the issue names a release.
+```
+
+`Multica.Property.filter` builds an issue view filter whose values TypeScript checks against the property: option names for selects, booleans for checkboxes, numbers or `gt`/`gte`/`lt`/`lte` comparisons for numbers, dates or `before`/`after` for dates, members for member properties, and text or `contains` for the rest. `"__none__"` matches issues where the property is unset. The deploy turns option names into option IDs:
+
+```ts
+yield* Multica.IssueView("CriticalBugs", {
+  name: "Critical bugs",
+  query: {
+    propertyFilters: [
+      Multica.Property.filter(Severity, ["Critical"]),
+      Multica.Property.filter(Estimate, [{ op: "gte", value: 3 }]),
+    ],
+    advancedFilter: { type: "group", match: "any", children: [
+      { type: "condition", ...Multica.Property.filter(Launch, [{ op: "before", value: "2027-01-01" }]) },
+    ] },
+  },
+});
+```
+
+Options are matched by name across deploys, so they keep their Multica IDs and the issues that use them. Renaming or removing an option that issues still use fails until those issues change. Switching a property to another constructor replaces it, and since an archived property keeps its name, the replacement needs a new `name` too.
+
+Multica cannot delete properties. Destroying the resource archives the property, which keeps the values issues already carry. Names stay taken while archived, so declaring the same name again restores that property. Multica allows 20 active properties per workspace, and only a human workspace owner or admin can manage them, so an agent's token cannot deploy them.
+
 ## Saved issue views
 
 ```ts
@@ -327,7 +388,7 @@ yield* Multica.IssueViewPreference("ProjectViewBar", {
 });
 ```
 
-`Multica.IssueViewQuery` types every saved filter. Project and label filters accept resource references or IDs. Assignee and creator filters accept agents, squads, project member references, or an explicit actor such as `{ type: "member", id: memberId }`. The same references work in `advancedFilter` conditions. Custom property filters use property and option IDs, and status filters use workflow status keys.
+`Multica.IssueViewQuery` types every saved filter. Project and label filters accept resource references or IDs. Assignee and creator filters accept agents, squads, project member references, or an explicit actor such as `{ type: "member", id: memberId }`. The same references work in `advancedFilter` conditions. Custom property filters take `Multica.Property.filter` results (see [Custom issue properties](#custom-issue-properties)) or a record of values by property ID. Status filters use workflow status keys.
 
 A view defaults to workspace scope and private visibility. Project scope accepts a project reference or UUID. Workspace and project scopes accept the `all`, `members`, and `agents` variants. Personal views use `scope: "my"` with `assigned`, `created`, `involved`, or `any` and are always private. Changing the scope or project replaces the view. Other edits use Multica’s revision check.
 
@@ -539,7 +600,7 @@ Failures use the `MulticaError` tag. HTTP errors include the status, error body,
 
 ## Scope
 
-The provider manages workspace configuration: agents, squads, skills, labels, projects, issue workflows, issue views, autopilots and their triggers, MCP servers, runtime profiles and settings, and the memberships between them. These are out of scope:
+The provider manages workspace configuration: agents, squads, skills, labels, custom issue properties, projects, issue workflows, issue views, autopilots and their triggers, MCP servers, runtime profiles and settings, and the memberships between them. These are out of scope:
 
 - **Issues, comments, attachments, chat, and inbox items.** These are end-user data, not configuration. Use the HTTP client for them.
 - **Workspaces, invitations, and personal access tokens.** These are account administration, and the stack itself runs inside one workspace with one token.
