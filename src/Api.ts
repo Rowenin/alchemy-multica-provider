@@ -395,6 +395,13 @@ export const autopilotTriggerRecord = recordSchema({
   }))),
 });
 
+export const propertyRecord = recordSchema({
+  ...identity, name: S.String, description: S.String, icon: S.String, position: S.Number,
+  type: S.Literals(["text", "number", "select", "multi_select", "date", "checkbox", "url", "actor", "multi_actor", "multi_text", "multi_url"]),
+  config: recordSchema({ options: S.optional(S.Array(recordSchema({ id: S.String, name: S.String, color: S.String }))) }),
+  archived: S.Boolean, archivedAt: optionalText, usageCount: S.optional(S.Number),
+});
+
 const labelRecord = recordSchema({
   ...named, color: S.String, resourceType: S.optional(S.String), usageCount: S.optional(S.Number),
 });

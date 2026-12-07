@@ -25,12 +25,23 @@ export default Alchemy.Stack(
       color: "#3478b9",
       resourceType: "issue",
     });
+    const risk = yield* Multica.Property.Select("ReleaseRisk", {
+      name: "Release risk",
+      icon: "shield",
+      options: [
+        { name: "Blocker", color: "#d73a4a" },
+        { name: "Watch", color: "#f59e0b" },
+      ],
+    });
     const agent = yield* Multica.Agent("Coordinator", {
       name: "Alchemy release coordinator",
       runtime: Multica.RuntimeModel.lookup({ runtime, id: "gpt-6.2-sol" }),
       skills: [skill],
       toolDetailsVisibility: "restricted",
-      instructions: "Review release readiness and summarize any blockers for the release owner.",
+      instructions: Multica.prompt`
+        Review release readiness and summarize any blockers for the release owner.
+        Set ${risk} on each issue, using ${Multica.Property.option(risk, "Blocker")} only for release blockers.
+      `,
     });
     const squad = yield* Multica.Squad("ReleaseTeam", {
       name: "Alchemy release team",
@@ -70,7 +81,7 @@ export default Alchemy.Stack(
       : undefined;
     const urgentView = yield* Multica.IssueView("UrgentReleaseIssues", {
       name: "Urgent release issues", scope: "project", project, visibility: "workspace",
-      query: { priorityFilters: ["urgent"], labelFilters: [label], assigneeFilters: projectReviewer ? [agent, squad, projectReviewer] : [agent, squad] }, display: { viewMode: "list" },
+      query: { priorityFilters: ["urgent"], labelFilters: [label], propertyFilters: [Multica.Property.filter(risk, ["Blocker"])], assigneeFilters: projectReviewer ? [agent, squad, projectReviewer] : [agent, squad] }, display: { viewMode: "list" },
     });
     yield* Multica.IssueViewPreference("ReleaseViewBar", {
       scope: "project", project, order: [urgentView],

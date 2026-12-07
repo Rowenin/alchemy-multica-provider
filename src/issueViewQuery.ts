@@ -1,6 +1,8 @@
 import type { Priority, ProjectInput } from "./Api.ts";
-import type { Agent, Label, Project, Squad } from "./Providers.ts";
-import { actor, id, userId, type MemberRef } from "./relationships.ts";
+import type { Effect } from "effect";
+import type { Agent, Label, Project, Property, Providers, Squad } from "./Providers.ts";
+import { requireOption, type OptionPropertyType, type PropertyType } from "./property.ts";
+import { actor, id, userId, type MemberInput, type MemberRef } from "./relationships.ts";
 
 type ActorId = { type: "member" | "agent" | "squad"; id: string };
 type FilterActor = Agent | Squad | MemberRef | ActorId;
@@ -8,10 +10,50 @@ type ActorKey = `${ActorId["type"]}:${string}`;
 type Status = "backlog" | "todo" | "in_progress" | "in_review" | "done" | "blocked" | "cancelled" | (string & {});
 type Relation = "assigned" | "created" | "my_agents" | "subscribed" | "blocked";
 type DueDate = "overdue" | "today" | "this_week" | "next_7_days" | "none";
-type PropertyValue = string | {
-  op: "contains" | "gt" | "gte" | "lt" | "lte" | "before" | "after";
-  value: string;
-};
+type PropertyFilterOp = "contains" | "gt" | "gte" | "lt" | "lte" | "before" | "after";
+/** A property filter value as Multica stores it. */
+type PropertyValue = string | { op: PropertyFilterOp; value: string };
+type None = "__none__";
+
+/**
+ * The values `Property.filter` takes for a property, by its type. `"__none__"`
+ * matches issues where the property is unset.
+ */
+export type PropertyFilterValue<Type extends PropertyType, Options extends string = string> =
+  | None
+  | (Type extends OptionPropertyType ? Options
+    : Type extends "checkbox" ? boolean
+    : Type extends "number" ? number | { op: "gt" | "gte" | "lt" | "lte"; value: number }
+    : Type extends "date" ? string | { op: "before" | "after"; value: string }
+    : Type extends "actor" | "multi_actor" ? MemberInput
+    : string | { op: "contains"; value: string });
+
+/** One property's filter, made by `Property.filter`. Values within it match any; filters on different properties all apply. */
+export interface PropertyFilter {
+  readonly property: Property | string;
+  readonly values: readonly PropertyFilterValue<PropertyType>[];
+}
+
+/**
+ * Filters a saved view by one property. Values are checked against the property's
+ * type: option names for `Select` and `MultiSelect`, booleans for `Checkbox`,
+ * numbers or comparisons for `Number`, `YYYY-MM-DD` dates or `before`/`after` for
+ * `Date`, members for `Member` and `Members`, and text or `contains` otherwise.
+ *
+ * ### Filtering a view
+ * **Example:** Critical issues estimated at 3 or more
+ * ```typescript
+ * query: { propertyFilters: [
+ *   Multica.Property.filter(Severity, ["Critical"]),
+ *   Multica.Property.filter(Estimate, [{ op: "gte", value: 3 }]),
+ * ] },
+ * ```
+ */
+export const propertyFilter = <const Type extends PropertyType, const Options extends string>(
+  property: Property<Type, Options> | Effect.Effect<Property<Type, Options>, never, Providers>,
+  values: NoInfer<PropertyFilterValue<Type, Options>>[],
+): PropertyFilter => ({ property: property as Property, values });
+
 type DateFilter = { field: "created_at" | "updated_at" } & (
   | { preset: "today" | "last_3_days" | "last_7_days"; from?: never; to?: never }
   | { from: string; to: string; preset?: never }
@@ -32,6 +74,7 @@ type DimensionValues = {
 type Condition = { type: "condition"; id?: string; negated?: boolean } & (
   | { [K in keyof DimensionValues]: { field: K; values: DimensionValues[K][] } }[keyof DimensionValues]
   | { field: `property:${string}`; values: PropertyValue[] }
+  | (PropertyFilter & { field?: never })
 );
 type Group<T> = { type: "group"; id?: string; match: "all" | "any"; children: T[] };
 
@@ -61,8 +104,11 @@ export type IssueViewQuery = {
   dueDateFilters?: DueDate[];
   /** Dimensions whose filter is inverted (exclude instead of include). */
   negatedFilters?: (keyof DimensionValues)[];
-  /** Custom property filters by property key. */
-  propertyFilters?: Record<string, PropertyValue[]>;
+  /**
+   * Custom property filters: a list of `Property.filter` results, or Multica's
+   * record of values by property ID.
+   */
+  propertyFilters?: PropertyFilter[] | Record<string, PropertyValue[]>;
   /** A nested all/any condition tree. `null` clears it. */
   advancedFilter?: Group<Condition | Group<Condition>> | null;
   /** Only issues an agent is working on. */
@@ -81,7 +127,40 @@ const filterActor = (value: FilterActor): ActorId => {
   return actor(value);
 };
 
+// Alchemy resolves a Property reference to its attributes before reconcile.
+type ResolvedProperty = Parameters<typeof requireOption>[0];
+
+const propertyId = (property: Property | string) => typeof property === "string" ? property : id(property);
+
+const wireValue = (value: PropertyFilterValue<PropertyType>): PropertyValue => {
+  if (typeof value === "string") return value;
+  if (typeof value === "boolean" || typeof value === "number") return String(value);
+  if ("op" in value) return { op: value.op, value: String(value.value) };
+  return "member:" + userId(value);
+};
+
+function propertyValues({ property, values }: PropertyFilter): PropertyValue[] {
+  const resolved = typeof property === "string" ? undefined : property as unknown as ResolvedProperty;
+  return values.map((value) => {
+    if (value === "__none__" || !resolved) return wireValue(value);
+    switch (resolved.type) {
+      case "select":
+      case "multi_select":
+        return requireOption(resolved, value as string).id;
+      case "actor":
+      case "multi_actor":
+        return "member:" + userId(value as MemberInput);
+      default:
+        return wireValue(value);
+    }
+  });
+}
+
 function encodeCondition(condition: Condition) {
+  if (condition.field === undefined) {
+    const { property, values, ...rest } = condition;
+    return { ...rest, field: `property:${propertyId(property)}`, values: propertyValues({ property, values }) };
+  }
   switch (condition.field) {
     case "project":
     case "label":
@@ -99,10 +178,13 @@ function encodeCondition(condition: Condition) {
 }
 
 export function issueViewQuery({
-  projectFilters, labelFilters, assigneeFilters, creatorFilters, advancedFilter, ...filters
+  projectFilters, labelFilters, assigneeFilters, creatorFilters, advancedFilter, propertyFilters, ...filters
 }: IssueViewQuery = {}) {
   return {
     ...filters,
+    ...(propertyFilters && { propertyFilters: Array.isArray(propertyFilters)
+      ? Object.fromEntries(propertyFilters.map((filter) => [propertyId(filter.property), propertyValues(filter)]))
+      : propertyFilters }),
     ...(projectFilters && { projectFilters: projectFilters.map(id) }),
     ...(labelFilters && { labelFilters: labelFilters.map(id) }),
     ...(assigneeFilters && { assigneeFilters: assigneeFilters.map(filterActor) }),
