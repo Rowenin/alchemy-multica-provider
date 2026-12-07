@@ -1,7 +1,7 @@
 import { Effect, Stream } from "effect";
 import { api } from "./Api.ts";
 import type { MulticaClient } from "./Client.ts";
-import { lifecycle } from "./lifecycle.ts";
+import { lifecycle, sameText } from "./lifecycle.ts";
 import { fileProject } from "./projectFolder.ts";
 import { projectInput, type ProjectProps } from "./relationships.ts";
 
@@ -35,7 +35,10 @@ export function projectLifecycle(client: MulticaClient) {
   });
   const service = lifecycle({
     ...projects, create: (desired: Desired) => apply(undefined, desired), update: apply,
-  }, () => Stream.runCollect(projects.list({ includeArchived: true })), undefined, () => true);
+  }, () => Stream.runCollect(projects.list({ includeArchived: true })), {
+    client, type: "Multica.Project", noun: "project", active: () => true, creator: (row) => row.creatorId,
+    matches: (props: { title: string }) => (row) => sameText(row.title, props.title),
+  });
   return {
     ...service,
     reconcile: Effect.fn(function* (args: {

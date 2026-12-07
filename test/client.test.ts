@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { Effect, Schema, Stream } from "effect";
 import { api, makeClient, resolveWorkspace } from "../src/index.ts";
+import { deferredClient } from "../src/Client.ts";
 
 const run = Effect.runPromise;
 
@@ -148,4 +149,32 @@ test("typed operations translate field names while preserving arbitrary runtime 
     runtimeId: "runtime",
     workspaceId: "workspace",
   });
+});
+
+test("a deferred client resolves and verifies its workspace once across concurrent uses", async () => {
+  let listed = 0;
+  let verified = 0;
+  const client = deferredClient(
+    Effect.succeed({
+      options: {
+        token: "test",
+        fetch: async (url: URL) => {
+          if (url.pathname === "/api/workspaces") {
+            ++listed;
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return Response.json([{ id: "one", name: "One", slug: "one" }]);
+          }
+          return Response.json({ id: "x" });
+        },
+      },
+      verify: () => Effect.sync(() => void ++verified),
+    }),
+  );
+  const ids = await run(
+    Effect.all(Array.from({ length: 10 }, () => client.workspace), { concurrency: "unbounded" }),
+  );
+  expect(ids).toEqual(Array(10).fill("one"));
+  expect(await run(client.workspace)).toBe("one");
+  expect(listed).toBe(1);
+  expect(verified).toBe(1);
 });

@@ -33,7 +33,7 @@ import {
 import { MulticaAuth } from "./AuthProvider.ts";
 import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
 import { ProfileStoreLive } from "alchemy/Auth/Profile";
-import { lifecycle, mapInputs } from "./lifecycle.ts";
+import { lifecycle, mapInputs, sameText } from "./lifecycle.ts";
 import { defaultWorkflowLifecycle } from "./defaultWorkflow.ts";
 import { runtimeProfileLifecycle, runtimeSettingsLifecycle, type RuntimeSettingsProps } from "./runtimeSettings.ts";
 import { lookupWorkspaceMember, type WorkspaceMemberSelector } from "./workspaceMember.ts";
@@ -72,9 +72,8 @@ export type Label = Managed<"Label", LabelProps, "label">;
 /**
  * A workspace label for issues, agents, or skills.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * label's `description` to find it again after a lost create response.
- * Destroying the resource deletes the label.
+ * Alchemy writes no ownership marker; it finds a label whose create response was
+ * lost by its name and resource type. Destroying the resource deletes the label.
  *
  * :::caution
  * Changing `resourceType` replaces the label.
@@ -104,7 +103,8 @@ export const LabelProvider = () =>
   Provider.effect(
     Label,
     Effect.gen(function* () {
-      const labels = api(yield* Client).labels;
+      const client = yield* Client;
+      const labels = api(client).labels;
       return {
         ...lifecycle(
           {
@@ -116,6 +116,11 @@ export const LabelProvider = () =>
             Effect.all(
               ["issue", "agent", "skill"].map((resourceType) => labels.listPage({ resourceType })),
             ).pipe(Effect.map((pages) => pages.flat())),
+          {
+            client, type: "Multica.Label", noun: "label",
+            matches: (props: { name?: string; resourceType?: string }) => (row) =>
+              sameText(row.name, props.name) && (row.resourceType ?? "issue") === (props.resourceType ?? "issue"),
+          },
         ),
         diff: ({ olds, news }) =>
           Effect.sync(() => {
@@ -236,9 +241,8 @@ export type Project = Managed<"Project", ProjectProps, "project">;
  * A Multica project: a container for issues with its own status, lead, members,
  * issue workflow, and attached repositories.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * project's `description` to find it again after a lost create response.
- * Destroying the resource deletes the project.
+ * Alchemy writes no ownership marker; it finds a project whose create response was
+ * lost by its title. Destroying the resource deletes the project.
  *
  * ### Creating a Project
  * **Example:** Minimal project
@@ -332,10 +336,8 @@ export type QuickAction = Resource<
  * or with `/`. Running it posts the prompt as a comment that mentions the
  * `assignee`, which starts that agent or squad on the issue.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * action's `description` to find it again after a lost create response. That
- * leaves 148 of the description's 200 characters. Destroying the resource
- * deletes the action. Archiving is left to the Multica UI, and Alchemy keeps an
+ * Alchemy writes no ownership marker; it finds an action whose create response
+ * was lost by its name. Destroying the resource deletes the action. Archiving is left to the Multica UI, and Alchemy keeps an
  * action's archived status as it finds it.
  *
  * :::caution
@@ -550,10 +552,9 @@ export type Skill = Managed<"Skill", SkillResourceProps, "skill">;
  * Content can be inline text, frontmatter plus a body, a local folder, or a remote
  * source that Multica imports.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * skill's `description`. Remote sources also carry the instance ID in
- * `config.alchemy_instance_id`, because a refresh rewrites the description.
- * Destroying the resource deletes the skill.
+ * Remote sources carry the instance ID in `config.alchemy_instance_id`, which
+ * Multica does not show. Other skills whose create response was lost are found by
+ * name. Destroying the resource deletes the skill.
  *
  * ### Inline content
  * **Example:** `SKILL.md` text
@@ -653,9 +654,10 @@ export type Agent = Managed<"Agent", AgentProps, "agent">;
  * A Multica agent: an AI worker that runs on a runtime, takes issues, and follows
  * its instructions, skills, and MCP servers.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * agent's `description`. Destroying the resource archives the agent; Multica keeps
- * its history.
+ * Agent names are unique, even after archiving. A redeploy restores an archived
+ * agent with the name if the token's user owns it. If a live agent already has
+ * the name, adopt it with `--adopt`. Destroying the resource archives the agent;
+ * Multica keeps its history.
  *
  * ### Creating an Agent
  * **Example:** Agent on a named runtime
@@ -748,8 +750,8 @@ export type Squad = Managed<"Squad", SquadProps, "squad">;
  * A Multica squad: a team of agents and members with a leader agent. Assign
  * issues or autopilots to the squad instead of to one agent.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * squad's `description`. Destroying the resource archives the squad.
+ * Alchemy writes no ownership marker; it finds a squad whose create response was
+ * lost by its name. Destroying the resource archives the squad.
  *
  * ### Creating a Squad
  * **Example:** Squad led by an agent
@@ -835,9 +837,9 @@ export type Autopilot = Managed<"Autopilot", AutopilotProps, "autopilot">;
  * squad. Each run either files an issue (`create_issue`) or runs without one
  * (`run_only`). Add `AutopilotScheduleTrigger` or `AutopilotWebhookTrigger` to start runs.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * autopilot's `description`. Destroying the resource deletes the autopilot and
- * its triggers.
+ * Alchemy writes no ownership marker; it finds an autopilot whose create response
+ * was lost by its title. Destroying the resource deletes the autopilot and its
+ * triggers.
  *
  * ### Creating an Autopilot
  * **Example:** Weekly triage assigned to an agent
@@ -933,8 +935,8 @@ const scheduleTriggerResource = declarable<AutopilotScheduleTrigger>()(Resource<
  * A cron schedule that starts an autopilot run. Pass an Effect `Cron` at second
  * zero; Alchemy stores it as Multica's five-field cron and timezone.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * trigger's `label`. Destroying the resource deletes the trigger.
+ * Alchemy writes no ownership marker; it finds a trigger whose create response was
+ * lost by its autopilot, label and schedule. Destroying the resource deletes the trigger.
  *
  * :::caution
  * Changing `autopilot` replaces the trigger.
@@ -979,8 +981,9 @@ export type AutopilotWebhookTrigger = Resource<
  * A webhook endpoint that starts an autopilot run. Read the endpoint from the
  * `webhookUrl` attribute and register it with the sender.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * trigger's `label`. Destroying the resource deletes the trigger and its URL.
+ * Alchemy writes no ownership marker; it finds a trigger whose create response was
+ * lost by its autopilot, label and provider. Destroying the resource deletes the
+ * trigger and its URL.
  *
  * :::caution
  * Changing `autopilot` or `provider` replaces the trigger, which gives it a new URL.
@@ -1049,7 +1052,8 @@ export type IssueView = Managed<"IssueView", IssueViewProps, "issueView">;
  * workspace, a project, or "My issues".
  *
  * View names are not unique, so Alchemy stores an `alchemy:instance` key in the
- * view's `display` document to find it again after a lost create response.
+ * view's `display` document, which Multica does not show, to find it again after
+ * a lost create response.
  * Destroying the resource deletes the view.
  *
  * :::caution
@@ -1119,8 +1123,8 @@ export type IssueWorkflow = Managed<"IssueWorkflow", IssueWorkflowProps, "issueW
  * issues move next. Projects opt in with `workflow`; the rest use the workspace
  * Default (manage that one with `DefaultIssueWorkflow`).
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * workflow's `description`. Destroying the resource deletes the workflow. Multica
+ * Alchemy writes no ownership marker; it finds a workflow whose create response
+ * was lost by its name. Destroying the resource deletes the workflow. Multica
  * refuses while a project still uses it, so switch those projects first.
  *
  * ### Creating a workflow
@@ -1187,11 +1191,16 @@ export const IssueWorkflowProvider = () =>
   Provider.effect(
     IssueWorkflow,
     Effect.gen(function* () {
-      const issueWorkflows = api(yield* Client).issueWorkflows;
+      const client = yield* Client;
+      const issueWorkflows = api(client).issueWorkflows;
       const service = lifecycle(mapInputs(issueWorkflows, workflowInput), () =>
         issueWorkflows
           .listPage()
           .pipe(Effect.map((items) => items.filter((workflow) => !workflow.isDefault))),
+        {
+          client, type: "Multica.IssueWorkflow", noun: "issue workflow", creator: (row) => row.ownerId,
+          matches: (props: { name: string }) => (row) => sameText(row.name, props.name),
+        },
       );
       return {
         ...service,
@@ -1302,8 +1311,8 @@ export type RuntimeProfile = Managed<"RuntimeProfile", RuntimeProfileProps, "run
  * A runtime profile: a command that daemons launch as an agent runtime. Daemons
  * register one runtime per profile they can run.
  *
- * Multica has no tags, so Alchemy appends an `[alchemy:instance=…]` marker to the
- * profile's `description`. Destroying the resource deletes the profile and its
+ * Alchemy writes no ownership marker; it finds a profile whose create response was
+ * lost by its display name. Destroying the resource deletes the profile and its
  * runtimes. Multica refuses while an active agent uses one of them.
  *
  * :::caution

@@ -1,5 +1,3 @@
-import type { StateService } from "alchemy/State";
-import { isActionState } from "alchemy/State";
 import { Effect, Schema as S } from "effect";
 import { MulticaError } from "./MulticaError.ts";
 
@@ -69,16 +67,4 @@ export const selectWorkspace = Effect.fn(function* (visible: readonly Workspace[
       ? `Multica: no workspace visible to this token has ${describe(wanted)}.`
       : `Multica: ${matches.length} workspaces have ${describe(wanted)}. Select one by id or slug.`,
   );
-});
-
-/** The workspace this stage's existing Multica resources were deployed into, if any. */
-export const pinnedWorkspace = Effect.fn(function* (state: StateService, stack: string, stage: string) {
-  const fqns = yield* state.list({ stack, stage });
-  for (const fqn of fqns) {
-    const resource = yield* state.get({ stack, stage, fqn });
-    if (!resource || isActionState(resource) || !resource.resourceType.startsWith("Multica.")) continue;
-    const workspaceId = (resource.attr as { workspaceId?: unknown } | undefined)?.workspaceId;
-    if (typeof workspaceId === "string" && workspaceId) return { workspaceId, fqn };
-  }
-  return undefined;
 });

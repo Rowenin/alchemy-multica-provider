@@ -4,7 +4,7 @@ import type { Input } from "alchemy/Input";
 import { Cron, DateTime, Effect, Option, Redacted, Schema as S } from "effect";
 import { api, autopilotTriggerRecord, records, wireFields } from "./Api.ts";
 import { MulticaError, type MulticaClient } from "./Client.ts";
-import { instanceMarker, lifecycle } from "./lifecycle.ts";
+import { lifecycle, recoverCreate, sameText, withoutMarker } from "./lifecycle.ts";
 import type { Autopilot } from "./Providers.ts";
 import { autopilotInput, id, type AutopilotProps, userId, type MemberInput } from "./relationships.ts";
 
@@ -32,7 +32,7 @@ export type WebhookCondition = {
 type AutopilotTriggerProps = {
   /** The autopilot: an `Autopilot` resource or autopilot ID. Changing it replaces the trigger. */
   autopilot: Parent;
-  /** Trigger label. Alchemy appends its instance marker to it. */
+  /** Trigger label. */
   label?: string;
   /**
    * Whether the trigger fires.
@@ -114,7 +114,10 @@ export function autopilotLifecycle(client: Client) {
     return status && row.status !== status ? yield* pilots.update(row.id, { status }) : row;
   });
   const service = lifecycle({ ...pilots, create }, () =>
-    Effect.all([pilots.listPage(), pilots.listPage({ status: "archived" })]).pipe(Effect.map((pages) => pages.flat())));
+    Effect.all([pilots.listPage(), pilots.listPage({ status: "archived" })]).pipe(Effect.map((pages) => pages.flat())), {
+    client, type: "Multica.Autopilot", noun: "autopilot", creator: (row) => row.createdById,
+    matches: (props: { title: string }) => (row) => row.status !== "archived" && sameText(row.title, props.title),
+  });
   return {
     ...service,
     // multica server/internal/handler/autopilot.go: DeleteAutopilot archives, so nuke skips archived rows.
@@ -165,8 +168,7 @@ export function collaboratorLifecycle(client: Client) {
   };
 }
 
-const triggerLabel = (props: AutopilotTriggerProps, instanceId: string) =>
-  [props.label, instanceMarker(instanceId)].filter(Boolean).join(" ");
+const triggerLabel = (props: AutopilotTriggerProps) => props.label?.trim() ?? "";
 
 function normalizedFilters(filters: Trigger["eventFilters"]) {
   return (filters ?? []).map(({ event, actions, conditions }) => ({
@@ -176,10 +178,15 @@ function normalizedFilters(filters: Trigger["eventFilters"]) {
   }));
 }
 
-function triggerPatch(row: Trigger, news: AutopilotTriggerProps, instanceId: string, olds?: AutopilotTriggerProps) {
+/**
+ * The fields to change. `tidy` also drops a label stamp an earlier version wrote;
+ * a diff leaves it out, so the stamp alone never plans an update.
+ */
+function triggerPatch(row: Trigger, news: AutopilotTriggerProps, olds: AutopilotTriggerProps | undefined, tidy: boolean) {
   const changes: Record<string, unknown> = {};
-  const label = triggerLabel(news, instanceId);
-  if (row.label !== label) changes.label = label;
+  const label = triggerLabel(news);
+  const current = row.label ?? "";
+  if ((tidy ? current : withoutMarker(current)) !== label) changes.label = label;
   if (row.enabled !== (news.enabled ?? true)) changes.enabled = news.enabled ?? true;
   if (news.kind === "schedule") {
     if (row.cronExpression !== news.cronExpression) changes.cronExpression = news.cronExpression;
@@ -204,14 +211,18 @@ function triggerLifecycle<P extends object>(client: Client, kind: AutopilotTrigg
     Effect.map((data) => (data?.triggers ?? []).filter((trigger) => trigger.kind === kind)),
   );
   const lookup = (key: TriggerKey) => list(key.autopilotId).pipe(Effect.map((rows) => rows.find((row) => row.id === key.id)));
-  const recover = (props: AutopilotTriggerProps, instanceId: string) => list(parentId(props.autopilot)).pipe(
-    Effect.flatMap((rows) => {
-      const owned = rows.filter((row) => row.label?.endsWith(instanceMarker(instanceId)));
-      return owned.length > 1
-        ? Effect.fail(new MulticaError({ message: "Multiple triggers have the same Alchemy instance marker" }))
-        : Effect.succeed(owned[0] as Trigger | undefined);
-    }),
-  );
+  // Triggers started in this run.
+  const attempted = new Set<string>();
+  // A trigger has no name, so an interrupted create is found by its autopilot, kind and configuration.
+  const sameDefinition = (props: AutopilotTriggerProps) => (row: Trigger) =>
+    sameText(withoutMarker(row.label ?? ""), triggerLabel(props)) &&
+    (props.kind === "schedule"
+      ? row.cronExpression === props.cronExpression && (row.timezone || "UTC") === (props.timezone || "UTC")
+      : (row.provider ?? "generic") === (props.provider ?? "generic"));
+  const recover = (props: AutopilotTriggerProps, instanceId: string) => recoverCreate({
+    client, instanceId, attempted, noun: `${kind} trigger`,
+    candidates: list(parentId(props.autopilot)).pipe(Effect.map((rows) => rows.filter(sameDefinition(props)))),
+  });
   const immutableChanged = (row: Trigger, news: AutopilotTriggerProps) =>
     row.autopilotId !== parentId(news.autopilot) || row.kind !== news.kind ||
     (news.kind === "webhook" && (row.provider ?? "generic") !== (news.provider ?? "generic"));
@@ -225,7 +236,7 @@ function triggerLifecycle<P extends object>(client: Client, kind: AutopilotTrigg
       if (!output || !isResolved(inputs)) return;
       const news = definition(inputs);
       if (immutableChanged(output, news)) return { action: "replace" as const };
-      if (Object.keys(triggerPatch(output, news, instanceId, olds && definition(olds))).length ||
+      if (Object.keys(triggerPatch(output, news, olds && definition(olds), false)).length ||
           (news.kind === "webhook" && news.signingSecret !== undefined && output.hasSigningSecret !== Boolean(news.signingSecret && Redacted.value(news.signingSecret).trim())))
         return { action: "update" as const };
     }),
@@ -235,15 +246,16 @@ function triggerLifecycle<P extends object>(client: Client, kind: AutopilotTrigg
       const news = definition(inputs);
       const olds = previous && definition(previous);
       const id = parentId(news.autopilot);
-      const label = triggerLabel(news, instanceId);
+      const label = triggerLabel(news);
       const fields = news.kind === "schedule"
         ? { cronExpression: news.cronExpression, timezone: news.timezone ?? "UTC" }
         : { eventFilters: news.eventFilters ?? (olds?.kind === "webhook" && olds.eventFilters ? [] : undefined) };
-      const existing = (output && (yield* lookup(output))) ?? (yield* recover(news, instanceId));
+      const existing = output ? yield* lookup(output) : yield* recover(news, instanceId);
       if (existing && immutableChanged(existing, news))
         return yield* new MulticaError({ message: "Changing trigger kind, webhook provider, or autopilot requires replacement" });
+      if (!existing) attempted.add(instanceId);
       let row = existing ?? (yield* client.callAs(autopilotTriggerRecord)("CreateAutopilotTrigger", {
-        params: { id }, json: wireFields({ ...fields, label, kind: news.kind, provider: news.kind === "webhook" ? news.provider : undefined }),
+        params: { id }, json: wireFields({ ...fields, label: label || undefined, kind: news.kind, provider: news.kind === "webhook" ? news.provider : undefined }),
       }));
       const params = { id, triggerId: row.id };
       if (news.kind === "webhook") {
@@ -254,7 +266,7 @@ function triggerLifecycle<P extends object>(client: Client, kind: AutopilotTrigg
           });
         }
       }
-      const changes = triggerPatch(row, news, instanceId, olds);
+      const changes = triggerPatch(row, news, olds, true);
       if (Object.keys(changes).length)
         row = yield* client.callAs(autopilotTriggerRecord)("UpdateAutopilotTrigger", {
           params, json: wireFields(changes),
