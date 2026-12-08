@@ -62,11 +62,13 @@ export default Alchemy.Stack(
     const workflow = yield* Multica.IssueWorkflow("ReleaseReview", {
       name: "Alchemy release review",
       steps: [
-        {
-          statusKey: "todo",
-          handler: squad,
+        Multica.IssueWorkflowStep("Review", {
+          status: Multica.IssueStatusSpec.builtIn("todo"),
+          assignTo: squad,
           instructions: Multica.prompt`Follow ${skill} before marking the release ready. Add ${label} to blockers.`,
-        },
+          next: Multica.IssueStatusSpec.builtIn("done"),
+        }),
+        Multica.IssueWorkflowStep("Released", { status: Multica.IssueStatusSpec.builtIn("done") }),
       ],
     });
     const project = yield* Multica.Project("Release", {

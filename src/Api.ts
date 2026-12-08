@@ -288,7 +288,7 @@ export type WorkflowStepStatus =
 export interface WorkflowHandoff {
   /** Who picks up issues in this column. */
   handler?: {
-    type: "none" | "agent" | "squad" | "member" | "project_lead";
+    type: "none" | "agent" | "squad" | "member" | "project_lead" | "creator";
     /** Agent, squad, or user ID, for those handler types. */
     id?: string;
   };
@@ -341,6 +341,12 @@ const memberFields = {
 export const projectMemberRecord = recordSchema({
   projectId: S.NonEmptyString, userId: S.NonEmptyString, name: S.String, email: S.String,
   avatarUrl: optionalText, addedBy: optionalText, createdAt: S.String, workspaceRole: S.optional(S.String),
+});
+
+export const issueStatusRecord = recordSchema({
+  ...identity, key: S.String, name: S.String, description: S.String,
+  category: S.Literals(["unstarted", "started", "done", "closed"]), color: S.String, icon: S.String,
+  isSystem: S.Boolean, position: S.Number, archivedAt: optionalText,
 });
 
 export const quickActionRecord = recordSchema({

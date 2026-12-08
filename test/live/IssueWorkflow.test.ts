@@ -39,3 +39,48 @@ test.provider.skipIf(!live)("issue workflow: create, edit steps, use from a proj
   }),
   { timeout: 120_000 },
 );
+
+test.provider.skipIf(!live)("issue workflow steps: custom status, routes, removal mapping, delete", (stack) =>
+  Effect.gen(function* () {
+    const workflows = Multica.api(yield* Multica.Client).issueWorkflows;
+    yield* stack.destroy();
+    const name = named(stack.stage, "steps");
+    const status = {
+      backlog: Multica.IssueStatusSpec.builtIn("backlog"),
+      todo: Multica.IssueStatusSpec.builtIn("todo"),
+      done: Multica.IssueStatusSpec.builtIn("done"),
+    };
+    const program = (backlog: boolean) => Effect.gen(function* () {
+      const Review = Multica.IssueStatus("Review", { name: named(stack.stage, "review"), category: "started" });
+      const review = Multica.IssueStatusSpec.managed(Review);
+      const workflow = yield* Multica.IssueWorkflow("Steps", {
+        name,
+        steps: [
+          ...(backlog ? [Multica.IssueWorkflowStep("Backlog", { status: status.backlog })] : []),
+          Multica.IssueWorkflowStep("Triage", {
+            status: status.todo, assignTo: Multica.WorkflowAssignee.ProjectLead, instructions: "Triage.", next: review,
+          }),
+          Multica.IssueWorkflowStep("Review", {
+            status: review, assignTo: Multica.WorkflowAssignee.ProjectLead, instructions: "Review.", next: status.done, back: status.todo,
+          }),
+        ],
+        onRemove: [{ from: status.backlog, to: status.todo }],
+      });
+      return { id: workflow.id, reviewKey: (yield* Review).key };
+    });
+
+    const created = yield* stack.deploy(program(true));
+    const keys = (yield* workflows.get(created.id)).steps!.map((step) => step.statusKey);
+    expect(keys).toEqual(["backlog", "todo", created.reviewKey, "done", "cancelled"]);
+
+    const edited = yield* stack.deploy(program(false));
+    expect(edited.id).toBe(created.id);
+    const steps = (yield* workflows.get(created.id)).steps!;
+    expect(steps.map((step) => step.statusKey)).toEqual(["todo", created.reviewKey, "done", "cancelled"]);
+    expect(steps[1]).toMatchObject({ handler: { type: "project_lead" }, nextStatusKey: "done", backStatusKey: "todo" });
+
+    yield* stack.destroy();
+    yield* expectGone(workflows.get(created.id));
+  }),
+  { timeout: 120_000 },
+);
