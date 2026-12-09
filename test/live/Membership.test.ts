@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, memberId, named, runtimeId } from "./support.ts";
 
@@ -8,7 +9,7 @@ const { test } = makeLive();
 test.provider.skipIf(!live || !memberId)("project member: add to a private project, remove on destroy", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
-    const members = (id: string) => client.call("ListProjectMembers", { params: { id } }).pipe(Effect.map(JSON.stringify));
+    const members = (id: string) => client.run(Api.getProjectMembers, { id }).pipe(Effect.map(JSON.stringify));
     yield* stack.destroy();
     const project = yield* stack.deploy(
       Effect.gen(function* () {
@@ -28,7 +29,7 @@ test.provider.skipIf(!live || !memberId)("project member: add to a private proje
 test.provider.skipIf(!live || !memberId || !runtimeId)("autopilot collaborator: add, remove on destroy", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
-    const detail = (id: string) => client.call("GetAutopilot", { params: { id } }).pipe(Effect.map(JSON.stringify));
+    const detail = (id: string) => client.run(Api.getAutopilot, { id }).pipe(Effect.map(JSON.stringify));
     yield* stack.destroy();
     const title = named(stack.stage, "collaborator");
     const base = Effect.gen(function* () {

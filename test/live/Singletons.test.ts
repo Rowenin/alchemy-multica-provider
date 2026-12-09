@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, named, runtimeId } from "./support.ts";
 
@@ -11,7 +12,7 @@ const runtimes = S.Array(S.Struct({ id: S.String, custom_name: S.NullishOr(S.Str
 test.provider.skipIf(!live)("system wakeup: set an instruction, restore it, release on destroy", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
-    const rule = Effect.map(client.callAs(wakeups)("ListWorkspaceSystemWakeups"), (rows) => rows.find((row) => row.rule === "child_done")!);
+    const rule = Effect.map(client.runAs(wakeups)(Api.listWorkspaceSystemWakeups, {}), (rows) => rows.find((row) => row.rule === "child_done")!);
     const original = yield* rule;
     yield* stack.destroy();
 
@@ -57,9 +58,7 @@ test.provider.skipIf(!live)("issue view preference: order a project's view bar, 
         return { projectId: project.id, viewId: view.id };
       }),
     );
-    const prefs = yield* client.call("GetIssueViewPreference", {
-      query: { scope_type: "project", scope_id: deployed.projectId },
-    });
+    const prefs = yield* client.run(Api.getIssueViewPreference, { scope_type: "project", scope_id: deployed.projectId });
     expect(JSON.stringify(prefs)).toContain(`view:${deployed.viewId}`);
     yield* stack.destroy();
   }),
@@ -69,7 +68,7 @@ test.provider.skipIf(!live)("issue view preference: order a project's view bar, 
 test.provider.skipIf(!live || !runtimeId)("runtime settings: rename a runtime, clear the name, release on destroy", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
-    const customName = Effect.map(client.callAs(runtimes)("ListAgentRuntimes"), (rows) => rows.find((row) => row.id === runtimeId)?.custom_name ?? null);
+    const customName = Effect.map(client.runAs(runtimes)(Api.listRuntimes, {}), (rows) => rows.find((row) => row.id === runtimeId)?.custom_name ?? null);
     const original = yield* customName;
     yield* stack.destroy();
 

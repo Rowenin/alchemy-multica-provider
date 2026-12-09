@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, named, runtimeId } from "./support.ts";
 
@@ -10,7 +11,7 @@ test.provider.skipIf(!live || !runtimeId)("agent: create, update, attach a skill
     const client = yield* Multica.Client;
     const agents = Multica.api(client).agents;
     const skillsOf = (id: string) =>
-      client.callAs(S.Array(S.Struct({ name: S.String })))("ListAgentSkills", { params: { id } });
+      client.runAs(S.Array(S.Struct({ name: S.String })))(Api.listAgentSkills, { agentId: id });
     yield* stack.destroy();
     const name = named(stack.stage, "agent");
     const declare = (instructions: string, withSkill: boolean) =>

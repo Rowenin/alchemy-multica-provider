@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, named, runtimeId } from "./support.ts";
 
@@ -9,7 +10,7 @@ test.provider.skipIf(!live || !runtimeId)("squad: create, update, add a member, 
   Effect.gen(function* () {
     const client = yield* Multica.Client;
     const squads = Multica.api(client).squads;
-    const members = (id: string) => client.call("ListSquadMembers", { params: { id } });
+    const members = (id: string) => client.run(Api.listSquadMembers, { squadId: id });
     yield* stack.destroy();
     const name = named(stack.stage, "squad");
     const declare = (instructions: string, role: string) =>

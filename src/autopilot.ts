@@ -1,9 +1,10 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isDeepStrictEqual } from "node:util";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Cron, DateTime, Effect, Option, Redacted, Schema as S } from "effect";
 import { api, autopilotTriggerRecord, records, wireFields } from "./Api.ts";
-import { MulticaError, type MulticaClient } from "./Client.ts";
+import { MulticaError, type MulticaClient, type Operation } from "./Client.ts";
 import { lifecycle, recoverCreate, sameText, withoutMarker } from "./lifecycle.ts";
 import type { Autopilot } from "./Providers.ts";
 import { autopilotInput, id, type AutopilotProps, userId, type MemberInput } from "./relationships.ts";
@@ -147,11 +148,11 @@ export function collaboratorLifecycle(client: Client) {
   const detail = S.Struct({ collaborators: S.Array(S.Struct({ user_id: S.String })) });
   const keyFor = (props: AutopilotCollaboratorProps) => ({ autopilotId: parentId(props.autopilot), memberId: userId(props.member ?? props.memberId) });
   const lookup = (key: AutopilotCollaboratorKey) =>
-    absent(client.callAs(detail)("GetAutopilot", { params: { id: key.autopilotId } })).pipe(
+    absent(client.runAs(detail)(Multica.getAutopilot, { id: key.autopilotId })).pipe(
       Effect.map((data) => data?.collaborators.some((row) => row.user_id === key.memberId) ? key : undefined),
     );
   const remove = (key: AutopilotCollaboratorKey) =>
-    absent(client.call("RemoveAutopilotCollaborator", { params: { id: key.autopilotId, userId: key.memberId } })).pipe(Effect.asVoid);
+    absent(client.run(Multica.revokeAutopilotAccess, { id: key.autopilotId, userId: key.memberId })).pipe(Effect.asVoid);
   return {
     lookup,
     read: ({ output, olds }: { output?: AutopilotCollaboratorKey; olds?: AutopilotCollaboratorProps }) =>
@@ -159,7 +160,7 @@ export function collaboratorLifecycle(client: Client) {
     reconcile: Effect.fn(function* ({ news, output }: { news: AutopilotCollaboratorProps; output?: AutopilotCollaboratorKey }) {
       const key = keyFor(news);
       if (!(yield* lookup(key))) {
-        yield* client.call("AddAutopilotCollaborator", { params: { id: key.autopilotId }, json: { user_id: key.memberId } });
+        yield* client.run(Multica.grantAutopilotAccess, { id: key.autopilotId, user_id: key.memberId });
       }
       if (output && (output.autopilotId !== key.autopilotId || output.memberId !== key.memberId)) yield* remove(output);
       return key;
@@ -205,9 +206,11 @@ export const webhookTriggerLifecycle = (client: Client) => triggerLifecycle(clie
     ...props, kind: "webhook", provider: provider === "general" ? "generic" : provider,
   }));
 
+
 function triggerLifecycle<P extends object>(client: Client, kind: AutopilotTriggerProps["kind"], definition: (props: P) => AutopilotTriggerProps) {
+  const write = <I>(operation: Operation<I, unknown>, input: I) => client.runAs(autopilotTriggerRecord)(operation, input);
   const triggers = S.Struct({ triggers: S.Array(autopilotTriggerRecord) });
-  const list = (id: string) => absent(client.callAs(triggers)("GetAutopilot", { params: { id } })).pipe(
+  const list = (id: string) => absent(client.runAs(triggers)(Multica.getAutopilot, { id })).pipe(
     Effect.map((data) => (data?.triggers ?? []).filter((trigger) => trigger.kind === kind)),
   );
   const lookup = (key: TriggerKey) => list(key.autopilotId).pipe(Effect.map((rows) => rows.find((row) => row.id === key.id)));
@@ -254,29 +257,26 @@ function triggerLifecycle<P extends object>(client: Client, kind: AutopilotTrigg
       if (existing && immutableChanged(existing, news))
         return yield* new MulticaError({ message: "Changing trigger kind, webhook provider, or autopilot requires replacement" });
       if (!existing) attempted.add(instanceId);
-      let row = existing ?? (yield* client.callAs(autopilotTriggerRecord)("CreateAutopilotTrigger", {
-        params: { id }, json: wireFields({ ...fields, label: label || undefined, kind: news.kind, provider: news.kind === "webhook" ? news.provider : undefined }),
-      }));
-      const params = { id, triggerId: row.id };
+      let row = existing ?? (yield* write(Multica.createAutopilotTrigger, {
+        autopilotId: id,
+        ...wireFields({ ...fields, label: label || undefined, kind: news.kind, provider: news.kind === "webhook" ? news.provider : undefined }),
+      } as Multica.CreateAutopilotTriggerRequest));
+      const params = { autopilotId: id, triggerId: row.id };
       if (news.kind === "webhook") {
         const secret = news.signingSecret;
         if (secret != null || (row.hasSigningSecret && (secret === null || (olds?.kind === "webhook" && olds.signingSecret != null)))) {
-          row = yield* client.callAs(autopilotTriggerRecord)("SetAutopilotTriggerSigningSecret", {
-            params, json: { signing_secret: secret ? Redacted.value(secret) : "" },
+          row = yield* write(Multica.setAutopilotTriggerSigningSecret, {
+            ...params, signing_secret: secret ?? Redacted.make(""),
           });
         }
       }
       const changes = triggerPatch(row, news, olds, true);
       if (Object.keys(changes).length)
-        row = yield* client.callAs(autopilotTriggerRecord)("UpdateAutopilotTrigger", {
-          params, json: wireFields(changes),
-        });
+        row = yield* write(Multica.updateAutopilotTrigger, { ...params, ...wireFields(changes) });
       return row;
     }),
     delete: Effect.fn(function* ({ output }: { output: TriggerKey }) {
-      if (yield* lookup(output)) yield* absent(client.call("DeleteAutopilotTrigger", {
-        params: { id: output.autopilotId, triggerId: output.id },
-      }));
+      if (yield* lookup(output)) yield* absent(client.run(Multica.deleteAutopilotTrigger, { autopilotId: output.autopilotId, triggerId: output.id }));
     }),
   };
 }

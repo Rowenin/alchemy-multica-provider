@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { expectGone, live, makeLive, named } from "./support.ts";
 
@@ -8,7 +9,7 @@ const { test } = makeLive();
 test.provider.skipIf(!live)("issue view: create, rename, replace on scope change, delete", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
-    const get = (id: string) => client.call("GetIssueViewByID", { params: { id } });
+    const get = (id: string) => client.run(Api.getIssueView, { id });
     yield* stack.destroy();
     const name = named(stack.stage, "view");
 

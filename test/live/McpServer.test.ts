@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect, Redacted, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, named } from "./support.ts";
 
@@ -11,7 +12,7 @@ test.provider.skipIf(!live)("mcp server: create, rename, delete", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
     const list = Effect.flatMap(client.workspace, (id) =>
-      client.callAs(servers)("ListWorkspaceMcpServers", { params: { id } }));
+      client.runAs(servers)(Api.listWorkspaceMcpServers, { workspaceId: id }));
     yield* stack.destroy();
     const name = named(stack.stage, "mcp");
     const config = Redacted.make({ url: "https://example.com/mcp" } satisfies Multica.McpServerConfig);

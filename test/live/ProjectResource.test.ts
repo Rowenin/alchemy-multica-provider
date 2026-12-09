@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, named } from "./support.ts";
 
@@ -10,7 +11,7 @@ const resources = S.Struct({ resources: S.Array(S.Struct({ id: S.String, label: 
 test.provider.skipIf(!live)("project resource: attach a repository, relabel, detach", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
-    const list = (id: string) => client.callAs(resources)("ListProjectResources", { params: { id } });
+    const list = (id: string) => client.runAs(resources)(Api.listProjectResources, { projectId: id });
     yield* stack.destroy();
     const declare = (label: string) =>
       Effect.gen(function* () {

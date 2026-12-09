@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, named } from "./support.ts";
 
@@ -11,7 +12,7 @@ test.provider.skipIf(!live)("label assignment: attach to a skill, detach on remo
   Effect.gen(function* () {
     const client = yield* Multica.Client;
     const labelsOf = (id: string) =>
-      client.callAs(attached)("ListLabelsForSkill", { params: { id } }).pipe(Effect.map((data) => data.labels.map((row) => row.id)));
+      client.runAs(attached)(Api.listLabelsForResource, { resourceType: "skills", resourceId: id }).pipe(Effect.map((data) => data.labels.map((row) => row.id)));
     yield* stack.destroy();
     const name = named(stack.stage, "assigned");
     const base = Effect.gen(function* () {

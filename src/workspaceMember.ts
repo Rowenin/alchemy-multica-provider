@@ -17,9 +17,11 @@ export const lookupWorkspaceMember = Effect.fn(function* (
   if (fields.length !== 1 || !field || typeof value !== "string" || !value.trim())
     return yield* new MulticaError({ message: "Select a workspace member by exactly one nonempty email, id, or name." });
   const workspaceId = yield* client.workspace;
-  const roster = yield* client.callAs(S.Array(records.workspaceMember))("ListMembersWithUser", {
-    params: { id: workspaceId }, headers: { "X-Client-Capabilities": "workspace-guests-v1" },
-  });
+  const roster = yield* client.request("GET", "/api/workspaces/" + encodeURIComponent(workspaceId) + "/members", {
+    headers: { "X-Client-Capabilities": "workspace-guests-v1" },
+  }).pipe(Effect.flatMap((data) => S.decodeUnknownEffect(S.Array(records.workspaceMember))(data).pipe(
+    Effect.mapError(() => new MulticaError({ message: "Unexpected Multica response", body: data })),
+  )));
   const target = value.trim().toLowerCase();
   const matches = roster.filter((member) => member[field].trim().toLowerCase() === target);
   if (matches.length > 1)

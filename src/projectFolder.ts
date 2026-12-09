@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { Unowned } from "alchemy/AdoptPolicy";
 import { Effect } from "effect";
 import { projectFolderListing, projectFolderRecord } from "./Api.ts";
@@ -16,7 +17,7 @@ type Folder = typeof projectFolderRecord.Type;
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 export function projectFolderLifecycle(client: MulticaClient) {
-  const listing = () => client.callAs(projectFolderListing)("projectfolder.List");
+  const listing = () => client.runAs(projectFolderListing)(Multica.listProjectFolders, {});
   const find = (selector: ProjectFolderSelector) =>
     listing().pipe(Effect.map(({ folders }) =>
       folders.find((folder) => "id" in selector ? folder.id === selector.id : sameName(folder.name, selector.name))));
@@ -31,14 +32,12 @@ export function projectFolderLifecycle(client: MulticaClient) {
         : find({ name: olds.name }).pipe(Effect.map((folder) => folder && Unowned(folder))),
     reconcile: Effect.fn(function* ({ news, output }: { news: ProjectFolderProps; output?: Folder }) {
       const current = output && (yield* find({ id: output.id }));
-      if (!current) return yield* client.callAs(projectFolderRecord)("projectfolder.Create", { json: { name: news.name } });
+      if (!current) return yield* client.runAs(projectFolderRecord)(Multica.createProjectFolder, { name: news.name });
       if (current.name === news.name.trim()) return current;
-      return yield* client.callAs(projectFolderRecord)("projectfolder.Rename", {
-        params: { id: current.id }, json: { name: news.name },
-      });
+      return yield* client.runAs(projectFolderRecord)(Multica.renameProjectFolder, { id: current.id, name: news.name });
     }),
     delete: ({ output }: { output: Folder }) =>
-      client.call("projectfolder.Delete", { params: { id: output.id } }).pipe(
+      client.run(Multica.deleteProjectFolder, { id: output.id }).pipe(
         Effect.asVoid, Effect.catchIf((error) => error.status === 404, () => Effect.void),
       ),
   };
@@ -46,8 +45,8 @@ export function projectFolderLifecycle(client: MulticaClient) {
 
 /** Moves a project into `folderId`, or out of every folder when it is `null`, unless it is there already. */
 export const fileProject = Effect.fn(function* (client: MulticaClient, projectId: string, folderId: string | null) {
-  const { filed } = yield* client.callAs(projectFolderListing)("projectfolder.List");
+  const { filed } = yield* client.runAs(projectFolderListing)(Multica.listProjectFolders, {});
   const current = filed.find((entry) => entry.projectId === projectId)?.folderId ?? null;
   if (current === folderId) return;
-  yield* client.call("projectfolder.File", { json: { project_id: projectId, folder_id: folderId } });
+  yield* client.run(Multica.fileProject, { project_id: projectId, folder_id: folderId });
 });

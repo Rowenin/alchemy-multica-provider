@@ -1,30 +1,34 @@
 import { expect, test } from "bun:test";
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Schema, Stream } from "effect";
 import { api, makeClient, resolveWorkspace } from "../src/index.ts";
 import { deferredClient } from "../src/Client.ts";
 
 const run = Effect.runPromise;
 
-test("hosted default, self-hosted prefix, auth, path encoding and repeated query keys", async () => {
+test("hosted default, self-hosted prefix, auth, workspace header and path encoding", async () => {
   const seen: string[] = [];
   const fetch = async (url: URL, init: RequestInit) => {
     seen.push(url.toString());
     expect(new Headers(init.headers).get("Authorization")).toBe("Bearer test");
+    workspaces.push(new Headers(init.headers).get("X-Workspace-ID"));
     return Response.json({ id: "123" });
   };
-  await run(
-    makeClient({ token: "test", fetch }).callAs(Schema.Struct({ id: Schema.String }))("GetMe"),
-  );
-  const client = makeClient({ token: "test", serverUrl: "http://localhost:9999/multica/", fetch });
-  await run(client.call("GetIssue", { params: { id: "abc/def" }, query: { key: ["a", "b"] } }));
+  const workspaces: (string | null)[] = [];
+  expect(
+    await run(makeClient({ token: "test", fetch }).runAs(Schema.Struct({ id: Schema.String }))(Multica.getMe, {})),
+  ).toEqual({ id: "123" });
+  const client = makeClient({ token: "test", workspaceId: "w", serverUrl: "http://localhost:9999/multica/", fetch });
+  await run(client.run(Multica.getIssue, { id: "abc/def" }));
+  await run(client.request("GET", "/api/issues", { query: { key: ["a", "b"] } }));
   expect(seen).toEqual([
     "https://api.multica.ai/api/me",
-    "http://localhost:9999/multica/api/issues/abc%2Fdef?key=a&key=b",
+    "http://localhost:9999/multica/api/issues/abc%2Fdef",
+    "http://localhost:9999/multica/api/issues?key=a&key=b",
   ]);
-  expect((await run(Effect.result(client.call("GetIssue", { params: { id: ".." } }))))._tag).toBe(
-    "Failure",
-  );
-  expect(seen).toHaveLength(2);
+  expect(workspaces).toEqual([null, "w", "w"]);
+  expect((await run(Effect.result(client.run(Multica.getIssue, { id: ".." }))))._tag).toBe("Failure");
+  expect(seen).toHaveLength(3);
 });
 
 test("retry throttled reads, preserve write errors and reject malformed success bodies", async () => {
@@ -38,8 +42,8 @@ test("retry throttled reads, preserve write errors and reject malformed success 
         : Response.json({ error: "busy" }, { status: 429, headers: { "retry-after": "0" } });
     },
   });
-  expect(await run(client.call("ListWorkspaces"))).toEqual([]);
-  const error = await run(Effect.flip(client.call("CreateProject", { json: { title: "p" } })));
+  expect(await run(client.run(Multica.listWorkspaces, {}))).toEqual([]);
+  const error = await run(Effect.flip(client.run(Multica.createProject, { title: "p" })));
   expect(error.status).toBe(429);
   expect(error.body).toEqual({ error: "busy" });
   expect(count).toBe(3);
@@ -60,7 +64,7 @@ test("raw calls preserve multipart bodies and binary responses", async () => {
       return new Response(new Uint8Array([0, 255]));
     },
   });
-  const response = await run(client.callRaw("UploadFile", { body: form }));
+  const response = await run(client.raw("POST", "/api/upload-file", { body: form }));
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 255]));
 });
 
@@ -110,9 +114,7 @@ test("attachment downloads follow signed storage redirects without credentials",
       return new Response("download");
     },
   });
-  const response = await run(
-    client.callRaw("DownloadAttachment", { params: { id: "attachment" } }),
-  );
+  const response = await run(client.raw("GET", "/api/attachments/attachment/download"));
   expect(await response.text()).toBe("download");
 });
 

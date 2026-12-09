@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Schema as S } from "effect";
 import * as Multica from "../../src/index.ts";
 import { propertyRecord } from "../../src/Api.ts";
 import { live, makeLive } from "./support.ts";
@@ -9,7 +9,7 @@ const { test } = makeLive();
 test.provider.skipIf(!live)("property: create, keep option IDs, replace on type, archive", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
-    const get = (id: string) => client.callAs(propertyRecord)("GetProperty", { params: { id } });
+    const get = (id: string) => client.request("GET", "/api/properties/" + encodeURIComponent(id)).pipe(Effect.flatMap(S.decodeUnknownEffect(propertyRecord)));
     yield* stack.destroy();
     // Property names are at most 32 characters.
     const name = ("t-" + stack.stage).slice(0, 26) + "-prop";

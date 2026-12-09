@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Cron, Effect, Redacted, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, named, runtimeId } from "./support.ts";
 
@@ -10,11 +11,11 @@ test.provider.skipIf(!live || !runtimeId)("autopilot: paused create, triggers, u
     const client = yield* Multica.Client;
     const autopilots = Multica.api(client).autopilots;
     const triggers = (id: string) =>
-      client.call("GetAutopilot", { params: { id } }).pipe(
+      client.runAs(S.Unknown)(Api.getAutopilot, { id }).pipe(
         Effect.map((data) => (data as { triggers?: { id: string; cron_expression?: string; kind: string }[] }).triggers ?? []),
       );
     yield* stack.destroy();
-    const me = (yield* client.callAs(S.Struct({ id: S.String }))("GetMe")).id;
+    const me = (yield* client.runAs(S.Struct({ id: S.String }))(Api.getMe, {})).id;
     const title = named(stack.stage, "autopilot");
     const declare = (cron: string, withWebhook: boolean) =>
       Effect.gen(function* () {

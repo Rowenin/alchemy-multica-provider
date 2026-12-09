@@ -2,7 +2,9 @@ import { lazyCredentials } from "alchemy/Auth/Resolve";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { State } from "alchemy/State";
-import { Config, Context, Effect, Exit, Layer, Option, Redacted, Schema, Semaphore } from "effect";
+import * as Multica from "@distilled.cloud/multica";
+import { Config, Context, Duration, Effect, Exit, Layer, Option, Redacted, Schema, Semaphore } from "effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { readStageRows, stageRecordsOf, type StageRecords } from "./stageRecords.ts";
 import { selectWorkspace, workspaceRecord, type Workspace, type WorkspaceInput, type WorkspaceSelector } from "./workspace.ts";
 import {
@@ -12,7 +14,6 @@ import {
 } from "./AuthProvider.ts";
 
 export { DEFAULT_SERVER_URL };
-import { routes } from "./routes.ts";
 
 
 /** Settings for a client built directly with {@link makeClient}. */
@@ -65,22 +66,16 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
-type Route = keyof typeof routes;
-type Params<Path extends string> = Path extends `${string}{${infer Key}}${infer Rest}`
-  ? Key | Params<Rest>
-  : never;
-type Arguments<R extends Route> = [Params<(typeof routes)[R][1]>] extends [never]
-  ? [options?: RequestOptions]
-  : [options: RequestOptions & { params: Record<Params<(typeof routes)[R][1]>, string> }];
-
-type Operation<A> = <R extends Route>(operation: R, ...args: Arguments<R>) => Effect.Effect<A, MulticaError>;
+/** A distilled Multica operation, such as `Multica.listWorkspaces`. */
+export type Operation<I, O> = (input: I) => Effect.Effect<O, unknown, Multica.MulticaOpContext>;
 
 export interface MulticaClient {
   raw(method: string, path: string, input?: RequestOptions): Effect.Effect<Response, MulticaError>;
   request(method: string, path: string, input?: RequestOptions): Effect.Effect<unknown, MulticaError>;
-  call: Operation<unknown>;
-  callAs<A>(schema: Schema.Decoder<A>): Operation<A>;
-  callRaw: Operation<Response>;
+  /** Runs a `@distilled.cloud/multica` operation with this client's credentials and workspace. */
+  run<I, O>(operation: Operation<I, O>, input: I): Effect.Effect<O, MulticaError>;
+  /** As {@link run}, then decodes the response with `schema`. */
+  runAs<A>(schema: Schema.Decoder<A>): <I, O>(operation: Operation<I, O>, input: I) => Effect.Effect<A, MulticaError>;
   /** The workspace given at construction, if any. */
   workspaceId: string | undefined;
   /** The selected workspace, resolved on first use. */
@@ -127,6 +122,67 @@ const invalidSettings = (error: unknown) =>
   new MulticaError({
     message: error instanceof Error ? error.message : "Invalid client settings",
   });
+
+/** Distilled wraps sensitive response fields in `Redacted`; our record schemas read them as plain JSON. */
+export const revealed = (data: unknown): unknown =>
+  Redacted.isRedacted(data) ? Redacted.value(data)
+    : Array.isArray(data) ? data.map(revealed)
+    : data && typeof data === "object" ? Object.fromEntries(Object.entries(data).map(([key, value]) => [key, revealed(value)]))
+    : data;
+
+const retryable = [429, 502, 503, 504];
+
+/** Milliseconds to wait before retry number `retry`, or undefined when the caller should see the error. */
+const retryDelay = (retryAfter: string | null | undefined, retry: number) => {
+  const delay = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter ?? "") - Date.now();
+  if (delay > 30_000) return undefined;
+  return Number.isFinite(delay) ? Math.max(0, delay) : Math.min(250 * 2 ** retry, 30_000);
+};
+
+const pause = (ms: number, signal: AbortSignal | null | undefined) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+
+/** The fetch distilled sends through: adds the server's path prefix and retries throttled reads. */
+const transport = ({ base, send, retries }: Settings): typeof globalThis.fetch => {
+  const prefix = base.pathname.replace(/\/$/, "");
+  return (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const target = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    const url = new URL(prefix + target.pathname + target.search, base.origin);
+    const method = (init.method ?? "GET").toUpperCase();
+    const body = init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : init.body;
+    for (let retry = 0; ; retry++) {
+      const response = await send(url, { ...init, body });
+      const delay = retry < retries && ["GET", "HEAD"].includes(method) && retryable.includes(response.status) && !init.signal?.aborted
+        ? retryDelay(response.headers.get("retry-after"), retry)
+        : undefined;
+      if (delay === undefined) return response;
+      await response.body?.cancel();
+      await pause(delay, init.signal);
+    }
+  }) as typeof globalThis.fetch;
+};
+
+const statuses = new Map<string, number>(
+  Object.entries(Multica.HTTP_STATUS_MAP).filter(([status]) => status !== "408").map(([status, error]) => [new error({ message: "" })._tag, Number(status)]),
+);
+
+const fromDistilled = (error: unknown): MulticaError => {
+  if (error instanceof MulticaError) return error;
+  const fields = (error && typeof error === "object" ? error : {}) as {
+    _tag?: string; message?: string; status?: number; body?: unknown; retryAfter?: Duration.Duration;
+  };
+  const status = fields.status ?? (fields._tag ? statuses.get(fields._tag) : undefined);
+  const detail = fields.message || fields._tag || "Multica request failed";
+  return new MulticaError({
+    message: status === undefined ? detail : `Multica returned HTTP ${status}: ${detail}`,
+    status,
+    body: fields.body,
+    retryAfter: fields.retryAfter === undefined ? undefined : String(Duration.toSeconds(fields.retryAfter)),
+  });
+};
 
 export const makeClient = (options: MakeClientOptions): MulticaClient =>
   build(Effect.succeed(settingsOf(options)), options.workspaceId);
@@ -268,48 +324,32 @@ function build(resolved: Effect.Effect<Settings, MulticaError>, workspaceId?: st
       ),
     );
 
-  const operationRequest =
-    <A>(
-      send: (
-        method: string,
-        path: string,
-        input?: RequestOptions,
-      ) => Effect.Effect<A, MulticaError>,
-    ) =>
-    <R extends Route>(operation: R, ...args: Arguments<R>) => {
-      const [method, template] = routes[operation];
-      const input = args[0] as (RequestOptions & { params?: Record<string, string> }) | undefined;
-      return Effect.suspend(() => {
-        let invalid = false;
-        const path = template.replace(/\{([^}]+)\}/g, (_, key: string) => {
-          const value = input?.params?.[key];
-          if (!value || value === "." || value === "..") invalid = true;
-          return encodeURIComponent(value ?? "");
-        });
-        return invalid
-          ? Effect.fail(new MulticaError({ message: "Invalid path parameter for " + operation }))
-          : send(method, path, input);
-      });
-    };
-  const call = operationRequest(request);
-  const callAs = <A>(schema: Schema.Decoder<A>) =>
-    operationRequest((method, path, input) =>
-      request(method, path, input).pipe(
-        Effect.flatMap((data) =>
-          Schema.decodeUnknownEffect(schema)(data).pipe(
-            Effect.mapError(
-              () => new MulticaError({ message: "Unexpected Multica response for " + path }),
-            ),
+  const run = <I, O>(operation: Operation<I, O>, input: I) =>
+    Effect.flatMap(resolved, (settings) =>
+      Effect.flatMap(
+        Multica.check({ token: settings.token, apiBaseUrl: settings.base.origin, workspaceId: settings.workspaceId }),
+        (credentials) =>
+          operation(input).pipe(
+            Multica.Retry.none,
+            Effect.provide(FetchHttpClient.layer),
+            Effect.provideService(FetchHttpClient.Fetch, transport(settings)),
+            Effect.provideService(Multica.Credentials, Effect.succeed(credentials)),
           ),
+      ).pipe(Effect.mapError(fromDistilled)),
+    );
+  const runAs = <A>(schema: Schema.Decoder<A>) => <I, O>(operation: Operation<I, O>, input: I) =>
+    run(operation, input).pipe(
+      Effect.flatMap((data) =>
+        Schema.decodeUnknownEffect(schema)(revealed(data)).pipe(
+          Effect.mapError(() => new MulticaError({ message: "Unexpected Multica response", body: data })),
         ),
       ),
     );
   return {
     raw,
     request,
-    call,
-    callAs,
-    callRaw: operationRequest(raw),
+    run,
+    runAs,
     workspaceId,
     workspace: Effect.flatMap(resolved, (settings) =>
       settings.workspaceId
@@ -341,7 +381,7 @@ export const deferredClient = (target: Effect.Effect<ClientTarget, MulticaError>
   const resolve = Effect.gen(function* () {
     const { options, selector, verify } = yield* target;
     const settings = yield* Effect.try({ try: () => settingsOf(options), catch: invalidSettings });
-    const visible = yield* build(Effect.succeed(settings)).callAs(workspaces)("ListWorkspaces");
+    const visible = yield* build(Effect.succeed(settings)).runAs(workspaces)(Multica.listWorkspaces, {});
     const workspace = yield* selectWorkspace(visible, selector);
     if (verify) yield* verify(workspace);
     return { ...settings, workspaceId: workspace.id };
@@ -361,7 +401,7 @@ export const deferredClient = (target: Effect.Effect<ClientTarget, MulticaError>
 export const resolveWorkspace = (client: MulticaClient) =>
   Effect.gen(function* () {
     if (client.workspaceId) return client;
-    const visible = yield* client.callAs(workspaces)("ListWorkspaces");
+    const visible = yield* client.runAs(workspaces)(Multica.listWorkspaces, {});
     return client.withWorkspace((yield* selectWorkspace(visible, undefined)).id);
   });
 

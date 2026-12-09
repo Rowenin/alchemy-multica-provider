@@ -1,5 +1,6 @@
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Option, Schema as S, Stream } from "effect";
-import { MulticaError, type MulticaClient, type RequestOptions } from "./Client.ts";
+import { MulticaError, revealed, type MulticaClient, type Operation } from "./Client.ts";
 import type { Prose } from "./prompt.ts";
 
 type Http = MulticaClient;
@@ -543,7 +544,7 @@ function field(value: unknown, key: string): unknown {
 }
 
 const decode = <T>(schema: S.Decoder<T>, data: unknown, path: string) =>
-  S.decodeUnknownEffect(schema)(data).pipe(
+  S.decodeUnknownEffect(schema)(revealed(data)).pipe(
     Effect.mapError(
       () =>
         new MulticaError({
@@ -566,36 +567,50 @@ export function wireFields(fields: object): Record<string, unknown> {
   );
 }
 
+type Query = Record<string, string | number | boolean | undefined>;
+type AnyOperation = Operation<any, unknown>;
+
+interface Operations {
+  list: AnyOperation;
+  get: AnyOperation;
+  create: AnyOperation;
+  update: AnyOperation;
+  remove: AnyOperation;
+}
+
 function collection<Props extends object, Update extends object = Partial<Props>>() {
   return <T extends { id: string }>(
     client: Http,
-    path: string,
+    what: string,
+    operations: Operations,
     schema: S.Decoder<T>,
     options: {
+      /** Path inputs every call carries, such as the workspace of a runtime profile. */
+      scope?: Record<string, string>;
+      /** The input that names one record. Defaults to `id`. */
+      idKey?: string;
       listKey?: string;
       detailKey?: string;
-      patch?: boolean;
-      archive?: boolean;
       pageSize?: number;
     } = {},
   ) => {
-    const itemPath = (id: string) => path + "/" + encodeURIComponent(id);
-    const record = (result: unknown) => decode(schema, result, path);
-    const listPage = (query?: RequestOptions["query"]) =>
+    const scope = options.scope ?? {};
+    const ref = (id: string) => ({ ...scope, [options.idKey ?? "id"]: id });
+    const record = (result: unknown) => decode(schema, result, what);
+    const listPage = (query?: Query) =>
       client
-        .request("GET", path, {
-          query:
-            query &&
-            Object.fromEntries(Object.entries(query).map(([key, value]) => [wireKey(key), value])),
+        .run(operations.list, {
+          ...scope,
+          ...(query && Object.fromEntries(Object.entries(query).map(([key, value]) => [wireKey(key), value]))),
         })
         .pipe(
           Effect.flatMap((data) =>
-            decode(S.Array(schema), options.listKey ? field(data, options.listKey) : data, path),
+            decode(S.Array(schema), options.listKey ? field(data, options.listKey) : data, what),
           ),
         );
     return {
       listPage,
-      list: (query?: RequestOptions["query"]) => {
+      list: (query?: Query) => {
         const size = options.pageSize;
         if (!size) return Stream.fromIterableEffect(listPage(query));
         return Stream.paginate(0, (offset) =>
@@ -612,66 +627,83 @@ function collection<Props extends object, Update extends object = Partial<Props>
       },
       get: (id: string) =>
         client
-          .request("GET", itemPath(id))
+          .run(operations.get, ref(id))
           .pipe(
             Effect.flatMap((data) =>
               record(options.detailKey ? field(data, options.detailKey) : data),
             ),
           ),
       create: (props: Props) =>
-        client.request("POST", path, { json: wireFields(props) }).pipe(Effect.flatMap(record)),
+        client.run(operations.create, { ...scope, ...wireFields(props) }).pipe(Effect.flatMap(record)),
       update: (id: string, props: Update) =>
-        client
-          .request(options.patch ? "PATCH" : "PUT", itemPath(id), { json: wireFields(props) })
-          .pipe(Effect.flatMap(record)),
-      remove: (id: string) =>
-        client
-          .request(
-            options.archive ? "POST" : "DELETE",
-            itemPath(id) + (options.archive ? "/archive" : ""),
-          )
-          .pipe(Effect.asVoid),
+        client.run(operations.update, { ...ref(id), ...wireFields(props) }).pipe(Effect.flatMap(record)),
+      remove: (id: string) => client.run(operations.remove, ref(id)).pipe(Effect.asVoid),
     };
   };
 }
 
 export const api = (client: Http) => ({
   runtimeProfiles: (workspaceId: string) => collection<RuntimeProfileProps, Partial<Omit<RuntimeProfileProps, "runtimeType" | "protocolFamily">>>()(
-    client, "/api/workspaces/" + encodeURIComponent(workspaceId) + "/runtime-profiles",
-    records.runtimeProfile, { listKey: "runtime_profiles", patch: true },
+    client,
+    "runtimeProfiles",
+    { list: Multica.listRuntimeProfiles, get: Multica.getRuntimeProfile, create: Multica.createRuntimeProfile, update: Multica.updateRuntimeProfile, remove: Multica.deleteRuntimeProfile },
+    records.runtimeProfile,
+    { scope: { workspaceId }, idKey: "profileId", listKey: "runtime_profiles" },
   ),
-  agents: collection<AgentCreate, AgentUpdate>()(client, "/api/agents", records.agent, { archive: true }),
+  agents: collection<AgentCreate, AgentUpdate>()(
+    client,
+    "agents",
+    { list: Multica.listAgents, get: Multica.getAgent, create: Multica.createAgent, update: Multica.updateAgent, remove: Multica.archiveAgent },
+    records.agent,
+  ),
   squads: collection<
     SquadInput,
     Partial<SquadInput> & SquadSettings
-  >()(client, "/api/squads", records.squad),
-  issues: collection<IssueInput & { labelIds?: string[] }, Partial<IssueInput>>()(client, "/api/issues", records.issue, {
-    listKey: "issues",
-    pageSize: 100,
-  }),
-  projects: collection<ProjectInput & { workflowId?: string | null; resources?: ProjectAttachment[] }, Partial<ProjectInput>>()(client, "/api/projects", records.project, {
-    listKey: "projects", pageSize: 100,
-  }),
+  >()(
+    client,
+    "squads",
+    { list: Multica.listSquads, get: Multica.getSquad, create: Multica.createSquad, update: Multica.updateSquad, remove: Multica.deleteSquad },
+    records.squad,
+  ),
+  issues: collection<IssueInput & { labelIds?: string[] }, Partial<IssueInput>>()(
+    client,
+    "issues",
+    { list: Multica.listIssues, get: Multica.getIssue, create: Multica.createIssue, update: Multica.updateIssue, remove: Multica.deleteIssue },
+    records.issue,
+    { listKey: "issues", pageSize: 100 },
+  ),
+  projects: collection<ProjectInput & { workflowId?: string | null; resources?: ProjectAttachment[] }, Partial<ProjectInput>>()(
+    client,
+    "projects",
+    { list: Multica.listProjects, get: Multica.getProject, create: Multica.createProject, update: Multica.updateProject, remove: Multica.deleteProject },
+    records.project,
+    { listKey: "projects" },
+  ),
   skills: collection<SkillProps, Partial<SkillProps> & ({ baseRevision?: number; base_revision?: never } | { base_revision?: number; baseRevision?: never })>()(
     client,
-    "/api/skills",
+    "skills",
+    { list: Multica.listSkills, get: Multica.getSkill, create: Multica.createSkill, update: Multica.updateSkill, remove: Multica.deleteSkill },
     records.skill,
   ),
   labels: collection<LabelProps, Partial<Omit<LabelProps, "resourceType">>>()(
     client,
-    "/api/labels",
+    "labels",
+    { list: Multica.listLabels, get: Multica.getLabel, create: Multica.createLabel, update: Multica.updateLabel, remove: Multica.deleteLabel },
     records.label,
     { listKey: "labels" },
   ),
-  autopilots: collection<AutopilotInput, Partial<AutopilotInput> & { status?: AutopilotStatus }>()(client, "/api/autopilots", records.autopilot, {
-    listKey: "autopilots",
-    detailKey: "autopilot",
-    patch: true,
-  }),
+  autopilots: collection<AutopilotInput, Partial<AutopilotInput> & { status?: AutopilotStatus }>()(
+    client,
+    "autopilots",
+    { list: Multica.listAutopilots, get: Multica.getAutopilot, create: Multica.createAutopilot, update: Multica.updateAutopilot, remove: Multica.deleteAutopilot },
+    records.autopilot,
+    { listKey: "autopilots", detailKey: "autopilot" },
+  ),
   issueWorkflows: collection<IssueWorkflowInput>()(
     client,
-    "/api/issue-workflows",
+    "issueWorkflows",
+    { list: Multica.listIssueWorkflows, get: Multica.getIssueWorkflow, create: Multica.createIssueWorkflow, update: Multica.updateIssueWorkflow, remove: Multica.deleteIssueWorkflow },
     records.issueWorkflow,
-    { listKey: "workflows", patch: true },
+    { listKey: "workflows" },
   ),
 });

@@ -86,7 +86,7 @@ test.provider("workflow steps deploy as one workflow request and retire with it"
   Effect.gen(function* () {
     yield* scratch.destroy();
     const created = yield* scratch.deploy(stack({ statusName: "Needs input", triage: "Triage.", backlog: true }));
-    expect(requests[0]).toBe('POST /api/issue-statuses {"name":"Needs input","description":"","color":"#3b82f6","icon":"","category":"started"}');
+    expect(requests[0]).toBe('POST /api/issue-statuses {"name":"Needs input","description":"","category":"started","color":"#3b82f6","icon":""}');
     expect(requests).toHaveLength(2);
     expect(requests[1]).toStartWith("POST /api/issue-workflows ");
     expect(JSON.parse(requests[1]!.slice("POST /api/issue-workflows ".length))).toEqual({ name: "Delivery", steps: [

@@ -22,7 +22,7 @@ test("switch workflow, remove members and unsubscribe without replacing the proj
       expect(body.workflow_id).toBe("first");
       row = { ...body, id: "p", workspace_id: "w", status: "planned", priority: "none" };
     } else if (path.endsWith("/workflow")) {
-      expect(body).toEqual({ workflow_id: "second", status_mapping: { backlog: "todo" } });
+      expect(body).toEqual({ workflow_id: "second", status_mapping: { backlog: "todo" }, dry_run: false });
       row!.workflow_id = body.workflow_id;
       return Response.json({ project: row });
     } else if (path === "/api/projects/p") {

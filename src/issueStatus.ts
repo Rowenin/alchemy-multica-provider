@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
@@ -51,9 +52,7 @@ const statusInput = (props: IssueStatusProps): Wire => ({
 
 export function issueStatusLifecycle(client: MulticaClient) {
   const list = () =>
-    client.callAs(S.Struct({ statuses: S.Array(issueStatusRecord) }))("ListIssueStatuses", {
-      query: { include_archived: "true" },
-    }).pipe(Effect.map((body) => body.statuses.filter((row) => !row.isSystem)));
+    client.runAs(S.Struct({ statuses: S.Array(issueStatusRecord) }))(Multica.listIssueStatuses, { include_archived: "true" }).pipe(Effect.map((body) => body.statuses.filter((row) => !row.isSystem)));
   // Multica has no endpoint that reads one status.
   const get = (id: string) => list().pipe(Effect.flatMap((rows) => {
     const row = rows.find((entry) => entry.id === id);
@@ -61,12 +60,12 @@ export function issueStatusLifecycle(client: MulticaClient) {
   }));
   const service = lifecycle<Wire, Record_, { name: string }>({
     get,
-    create: (body) => client.callAs(issueStatusRecord)("CreateIssueStatus", { json: body }),
+    create: (body) => client.runAs(issueStatusRecord)(Multica.createIssueStatus, body as Multica.CreateIssueStatusRequest),
     // Key and category are fixed once created; a change to either replaces the status.
     update: (id, { key: _, category: __, ...body }) =>
-      client.callAs(issueStatusRecord)("UpdateIssueStatus", { params: { id }, json: body }),
+      client.runAs(issueStatusRecord)(Multica.updateIssueStatus, { id, ...body } as Multica.UpdateIssueStatusRequest),
     // Multica archives a status only once no issue or workflow uses it.
-    remove: (id) => client.call("ArchiveIssueStatus", { params: { id } }).pipe(Effect.asVoid),
+    remove: (id) => client.run(Multica.archiveIssueStatus, { id }).pipe(Effect.asVoid),
   }, list, {
     client, type: "Multica.IssueStatus", noun: "issue status", unique: true,
     matches: (props) => (row) => sameText(row.name.toLowerCase(), props.name.toLowerCase()),

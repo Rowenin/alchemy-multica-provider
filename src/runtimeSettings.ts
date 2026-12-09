@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
@@ -58,7 +59,7 @@ export interface RuntimeSettingsProps {
 }
 
 export function runtimeSettingsLifecycle(client: Client) {
-  const list = () => client.callAs(S.Array(records.runtime))("ListAgentRuntimes");
+  const list = () => client.runAs(S.Array(records.runtime))(Multica.listRuntimes, {});
   return {
     read: ({ output }: { output?: Runner }) => output
       ? list().pipe(Effect.map((rows) => rows.find((row) => row.id === output.id)))
@@ -77,7 +78,7 @@ export function runtimeSettingsLifecycle(client: Client) {
       const runtimeId = id(runtime);
       const oldId = olds && id(olds.runtime);
       const previous = oldId === runtimeId ? olds : undefined;
-      return client.callAs(records.runtime)("UpdateAgentRuntime", { params: { runtimeId }, json: wireFields({
+      return client.runAs(records.runtime)(Multica.updateRuntime, { runtimeId, ...wireFields({
         ...settings,
         applyToMachine: settings.applyToMachine ?? (previous?.customName !== undefined && settings.customName === undefined ? previous.applyToMachine : undefined),
         customName: settings.customName ?? (previous?.customName !== undefined ? "" : undefined),
