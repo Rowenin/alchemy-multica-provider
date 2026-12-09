@@ -453,19 +453,33 @@ A view defaults to workspace scope and private visibility. Project scope accepts
 
 The top-level `order` and `hidden` fields accept issue view references and Multica item keys such as `builtin:agents`. Each preference declaration manages the signed-in member’s whole preference document for its scope. The API also accepts `workspace`, `my`, `sidebar`, `sidebar_projects`, and `projects_page`. Destroying the declaration leaves the member’s current preferences in place.
 
-## Share an MCP server with agents
+## MCP servers
+
+An MCP server spec is a `name` plus a `config` wrapped with `Multica.McpConfig.make`, which sends it as a secret. Local servers take a `command` with optional arguments and environment variables; the command runs on the agent's runtime. Remote servers take a `url` with optional string-valued headers.
+
+The same spec works in two places. Deploy it with `Multica.McpServer` to put it in the workspace library, where any agent can bind it. Or list it directly in an agent's `mcpServers` to keep it on that agent alone.
 
 ```ts
-const Docs = Multica.McpServer("Docs", {
-  name: "docs",
-  config: Multica.McpConfig.make({ type: "http", url: "https://docs.example/mcp" }),
-});
+const docs = { name: "docs", config: Multica.McpConfig.make({ type: "http", url: "https://docs.example/mcp" }) };
+const Docs = Multica.McpServer("Docs", docs);
+
 yield* Multica.Agent("Reviewer", {
-  name: "Reviewer", runtime, mcpServers: [{ server: Docs }],
+  name: "Reviewer", runtime,
+  mcpServers: [
+    Docs,
+    { name: "files", config: Multica.McpConfig.make({ command: "npx", args: ["-y", "mcp-server-filesystem", "/repo"] }) },
+    { serverId: workspaceServerId, enabled: false },
+  ],
 });
 ```
 
-Pass inline servers by name in `Agent.mcpConfig`, wrapping each entry with `Multica.McpConfig.make`. For a runtime-native MCP document, pass the whole document through `Multica.McpConfig.make` instead. Local entries take a `command` with optional arguments and environment variables. Remote entries take a `url` with optional string-valued headers. The workspace API permits a human owner or admin to manage it. Renaming preserves the server ID and its agent bindings. Deleting the server removes all its bindings. Use `McpServer.lookup({ id: serverId })` to reference an existing entry. If Alchemy has no saved ID and the name already exists, it requires explicit adoption.
+An agent's `mcpServers` holds three kinds of entry:
+
+- A spec is written to the agent's own MCP config. The specs in the list are all of the agent's own servers, so removing one removes it from the agent.
+- An `McpServer` resource is bound to the agent. Use `{ server, enabled: false }` to bind it switched off, or `{ serverId }` for a server the stack doesn't manage. Bindings left out of a later list are detached; bindings made outside the stack are kept.
+- A spec may not share a name with a server bound in the same list. Multica would run the spec and silently hide the shared server, so the deploy fails instead.
+
+Managing workspace servers requires a human owner or admin. Renaming an `McpServer` keeps its ID and its bindings. Deleting it removes all its bindings. Use `McpServer.lookup({ id: serverId })` to reference an existing entry. If Alchemy has no saved ID and the name already exists, it requires explicit adoption.
 
 ## Configure an agent
 
@@ -475,16 +489,16 @@ const Reviewer = Multica.Agent("Reviewer", {
   status: "idle", toolDetailsVisibility: "restricted",
   skills: [Checklist],
   customEnv: { RELEASE_TOKEN: yield* Config.Redacted("RELEASE_TOKEN") },
-  mcpConfig: {
-    docs: Multica.McpConfig.make({ url: "https://docs.example/mcp" }),
-  },
-  mcpServers: [{ serverId: workspaceServerId, enabled: false }],
+  mcpServers: [
+    { name: "docs", config: Multica.McpConfig.make({ url: "https://docs.example/mcp" }) },
+    { serverId: workspaceServerId, enabled: false },
+  ],
   disabledRuntimeSkills: [{ root: "provider", key: "legacy-review" }],
   apps: [{ toolkitSlug: "github", accountScope: "personal", level: "read" }],
 });
 ```
 
-The stack owns the full lists supplied in `skills`, `apps`, and `customEnv`. Use `AgentSkill` when managing one workspace skill at a time. `mcpServers` and `disabledRuntimeSkills` manage individual entries and preserve other bindings. Runtime skill overrides apply to the assigned local Codex or Claude runner. Use `root: "plugin"` with a `plugin` name for a Claude plugin skill.
+The stack owns the full lists supplied in `skills`, `apps`, and `customEnv`. Use `AgentSkill` when managing one workspace skill at a time. `disabledRuntimeSkills` manages individual entries and preserves other overrides. See [MCP servers](#mcp-servers) for how `mcpServers` treats each kind of entry. Runtime skill overrides apply to the assigned local Codex or Claude runner. Use `root: "plugin"` with a `plugin` name for a Claude plugin skill.
 
 Multica also accepts the legacy `composioToolkitAllowlist: ["github"]` in place of `apps`. Set the allowlist to `null` to clear it. Multica records `template` on creation. Import `Config` from `effect` for the environment credential.
 

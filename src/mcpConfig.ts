@@ -1,9 +1,7 @@
 import { Redacted } from "effect";
-import type { AgentMcpConfig, McpServerConfig } from "./Api.ts";
+import type { McpServerConfig } from "./Api.ts";
 
-/** Wrap a shared server entry or an inline agent MCP document as a secret input. */
-export function make(config: McpServerConfig): Redacted.Redacted<McpServerConfig>;
-export function make(config: AgentMcpConfig): Redacted.Redacted<AgentMcpConfig>;
-export function make(config: McpServerConfig | AgentMcpConfig) {
+/** Wrap an MCP server's configuration as a secret input. */
+export function make(config: McpServerConfig): Redacted.Redacted<McpServerConfig> {
   return Redacted.make(config);
 }

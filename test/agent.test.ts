@@ -13,7 +13,8 @@ test("recover an agent after a partial apply and reconcile its integrations on t
   const writes: { path: string; data: Record<string, unknown> }[] = [];
   let created = false;
   let failToggle = true;
-  const service = agentLifecycle(makeClient({ token: "fixture", fetch: async (url, init) => {
+  const service = agentLifecycle(makeClient({ token: "fixture", workspaceId: "w", fetch: async (url, init) => {
+    if (url.pathname === "/api/workspaces/w/mcp-servers") return Response.json([{ id: "server", name: "shared" }]);
     const path = url.pathname.replace("/api/agents", "");
     if (init.method === "GET") {
       if (!path) {
@@ -59,9 +60,9 @@ test("recover an agent after a partial apply and reconcile its integrations on t
   } }));
   const news: AgentProps = { name: "Review", runtime: "r", template: "review", status: "idle",
     customEnv: { Review_Key: Redacted.make("first") }, toolDetailsVisibility: "restricted",
-    mcpConfig: { docs: McpConfig.make({ url: "https://docs.example/mcp" }) },
     skills: ["skill"], apps: [{ toolkitSlug: "github", accountScope: "personal", level: "read" }],
-    mcpServers: [{ serverId: "server", enabled: false }], disabledRuntimeSkills: [{ root: "provider", key: "legacy" }] };
+    mcpServers: [{ name: "docs", config: McpConfig.make({ url: "https://docs.example/mcp" }) }, { serverId: "server", enabled: false }],
+    disabledRuntimeSkills: [{ root: "provider", key: "legacy" }] };
   const args = { news, instanceId: "fixture" };
   expect((await Effect.runPromise(Effect.flip(service.reconcile(args)))).status).toBe(503);
   const output = await Effect.runPromise(service.reconcile(args));
@@ -112,4 +113,45 @@ test("a redeploy after destroy restores the archived agent the token's user owns
   writes.length = 0;
   await Effect.runPromise(Effect.exit(service.reconcile({ instanceId: "22222222222222222222222222222222", news })));
   expect(writes[0]).toStartWith("POST /api/agents ");
+});
+
+test("inline MCP names must be unique and must not hide a bound workspace server", async () => {
+  const writes: string[] = [];
+  const service = agentLifecycle(makeClient({ token: "test", workspaceId: "w", fetch: async (url, init) => {
+    if (url.pathname === "/api/workspaces/w/mcp-servers") return Response.json([{ id: "server", name: "docs" }]);
+    if (init.method !== "GET") writes.push(url.pathname);
+    return Response.json([]);
+  } }));
+  const docs = { name: "docs", config: McpConfig.make({ command: "docs" }) };
+  const fail = (mcpServers: AgentProps["mcpServers"]) => Effect.runPromise(Effect.flip(
+    service.reconcile({ instanceId: "fixture", news: { name: "Review", runtime: "r", mcpServers } }))).then((e) => e.message);
+  expect(await fail([docs, docs])).toContain(`"docs" is listed twice`);
+  expect(await fail([docs, { serverId: "server" }])).toContain(`"docs" has the same name as a bound workspace server`);
+  expect(writes).toEqual([]);
+});
+
+test("props saved before inline specs moved into mcpServers clear the agent's own MCP config", async () => {
+  const agent = { id: "a", workspace_id: "w", name: "Review", runtime_id: "r", archived_at: null };
+  const updates: Record<string, unknown>[] = [];
+  const service = agentLifecycle(makeClient({ token: "test", fetch: async (url, init) => {
+    if (init.method === "GET") return url.pathname === "/api/agents" ? Response.json([agent]) : Response.json(agent);
+    updates.push(JSON.parse(String(init.body)));
+    return Response.json(agent);
+  } }));
+  const olds = { name: "Review", runtime: "r", mcpConfig: { docs: McpConfig.make({ url: "https://docs.example/mcp" }) } } as AgentProps;
+  await Effect.runPromise(service.reconcile({ instanceId: "fixture", output: agent as never, olds, news: { name: "Review", runtime: "r" } }));
+  expect(updates.at(-1)).toMatchObject({ mcp_config: null });
+});
+
+test("dropping mcpServers detaches bound servers even when nothing else changed", async () => {
+  const agent = { id: "a", workspace_id: "w", name: "Review", runtime_id: "r", archived_at: null };
+  const bindings = new Map([["server", true], ["other", true]]);
+  const service = agentLifecycle(makeClient({ token: "test", fetch: async (url, init) => {
+    if (url.pathname === "/api/agents/a/mcp-servers") return Response.json([...bindings].map(([id, enabled]) => ({ id, enabled })));
+    if (init.method === "DELETE") bindings.delete(url.pathname.split("/").at(-1)!);
+    return Response.json(url.pathname === "/api/agents" ? [agent] : agent);
+  } }));
+  const olds: AgentProps = { name: "Review", runtime: "r", mcpServers: [{ serverId: "server" }] };
+  await Effect.runPromise(service.reconcile({ instanceId: "fixture", output: agent as never, olds, news: { name: "Review", runtime: "r" } }));
+  expect([...bindings.keys()]).toEqual(["other"]);
 });

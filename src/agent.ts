@@ -1,7 +1,7 @@
 import { Effect, Redacted, Schema as S } from "effect";
 import type { Input } from "alchemy/Input";
 import { api, records, wireFields } from "./Api.ts";
-import type { MulticaClient } from "./Client.ts";
+import { MulticaError, type MulticaClient } from "./Client.ts";
 import { currentUser, lifecycle, sameText } from "./lifecycle.ts";
 import { agentInput, id as resourceId, type AgentProps, type RuntimeSkillOverride } from "./relationships.ts";
 
@@ -50,12 +50,24 @@ function syncOverrides(client: Client, agent: Agent, desired: RuntimeSkillOverri
   });
 }
 
-function mcpDocument(config: NonNullable<AgentProps["mcpConfig"]>) {
-  if (Redacted.isRedacted(config)) return Redacted.value(config);
-  return { mcpServers: Object.fromEntries(
-    Object.entries(config).map(([name, entry]) => [name, Redacted.value(entry)]),
-  ) };
+function mcpDocument(specs: NonNullable<Desired["mcpConfig"]>) {
+  return { mcpServers: Object.fromEntries(specs.map(({ name, config }) => [name, Redacted.value(config)])) };
 }
+
+const workspaceServers = S.Array(S.Struct({ id: S.String, name: S.String }));
+const checkMcpNames = Effect.fn(function* (client: Client, desired: Desired) {
+  const names = (desired.mcpConfig ?? []).map((spec) => spec.name);
+  const repeated = names.find((name, i) => names.indexOf(name) !== i);
+  if (repeated) return yield* new MulticaError({ message: `Multica.Agent: MCP server "${repeated}" is listed twice.` });
+  const bound = new Set(desired.mcpServers?.map((row) => row.serverId));
+  if (!names.length || !bound.size) return;
+  const workspace = yield* client.workspace;
+  const rows = yield* client.callAs(workspaceServers)("ListWorkspaceMcpServers", { params: { id: workspace } });
+  const clash = rows.find((row) => bound.has(row.id) && names.includes(row.name));
+  if (clash) return yield* new MulticaError({
+    message: `Multica.Agent: inline MCP server "${clash.name}" has the same name as a bound workspace server, which it would hide.`,
+  });
+});
 
 export function agentLifecycle(client: Client) {
   const agents = api(client).agents;
@@ -63,13 +75,14 @@ export function agentLifecycle(client: Client) {
   const apply = Effect.fn(function* (currentId: string | undefined, desired: Desired, old?: Desired, revive = false) {
     const { skills, apps, mcpConfig, mcpServers, customEnv, template, status, toolDetailsVisibility,
       disabledRuntimeSkills, ...fields } = desired;
+    yield* checkMcpNames(client, desired);
     const current = currentId ? yield* agents.get(currentId) : undefined;
     if (current?.archivedAt && revive) yield* client.call("RestoreAgent", { params: { id: current.id } });
     if (current && current.runtimeId !== fields.runtimeId && current.runtimeId === old?.runtimeId && old.disabledRuntimeSkills?.length)
       yield* syncOverrides(client, current, [], old.disabledRuntimeSkills);
     const mutable = {
       ...fields,
-      mcpConfig: mcpConfig ? mcpDocument(mcpConfig) : (mcpConfig === null || old?.mcpConfig ? null : undefined),
+      mcpConfig: mcpConfig ? mcpDocument(mcpConfig) : (old?.mcpConfig ? null : undefined),
       composioToolkitAllowlist: fields.composioToolkitAllowlist === undefined && old?.composioToolkitAllowlist && !apps
         ? null : fields.composioToolkitAllowlist,
       thinkingLevel: fields.thinkingLevel ?? (old?.thinkingLevel !== undefined ? "" : undefined),
@@ -88,7 +101,7 @@ export function agentLifecycle(client: Client) {
     if (current && skillIds) yield* client.call("SetAgentSkills", { params, json: { skill_ids: skillIds } });
     if (apps || (old?.apps && fields.composioToolkitAllowlist === undefined))
       yield* client.call("UpdateAgentApps", { params, json: { apps: (apps ?? []).map(wireFields) } });
-    if (mcpServers || old?.mcpServers) yield* syncServers(client, row.id, mcpServers ?? [], old?.mcpServers);
+    if (mcpServers?.length || old?.mcpServers) yield* syncServers(client, row.id, mcpServers ?? [], old?.mcpServers);
     if (disabledRuntimeSkills || old?.disabledRuntimeSkills)
       yield* syncOverrides(client, row, disabledRuntimeSkills ?? [], old?.runtimeId === row.runtimeId ? old.disabledRuntimeSkills ?? [] : []);
     return env || skillIds || disabledRuntimeSkills || old?.disabledRuntimeSkills || apps ? yield* agents.get(row.id) : row;
@@ -121,7 +134,11 @@ export function agentLifecycle(client: Client) {
     ...base,
     // alchemy Provider.ts nuke: an archived agent cannot be deleted further, so list leaves it out.
     list: () => base.list().pipe(Effect.map((rows) => rows.filter((row) => !row.archivedAt))),
-    reconcile: ({ news, olds, ...args }: { news: AgentProps; olds?: AgentProps; instanceId: string; output?: Agent }) =>
-      service(olds && agentInput(olds)).reconcile({ ...args, news: agentInput(news) }),
+    reconcile: ({ news, olds, ...args }: { news: AgentProps; olds?: AgentProps; instanceId: string; output?: Agent }) => {
+      const old = olds && agentInput(olds);
+      const desired = agentInput(news);
+      const dropped = !desired.mcpServers && (old?.mcpConfig || old?.mcpServers);
+      return service(old).reconcile({ ...args, news: dropped ? { ...desired, mcpServers: [] } : desired });
+    },
   };
 }
