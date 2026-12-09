@@ -1,6 +1,7 @@
 import type { Redacted } from "effect";
 import type { Output } from "alchemy/Output";
 import type * as Api from "./Api.ts";
+import { statusKey, type IssueStatusSpec } from "./issueWorkflowStep.ts";
 
 type Ref<Name extends string> = { readonly Type: `Multica.${Name}`; readonly id: Output<string> };
 
@@ -195,19 +196,43 @@ type StackHandoff = Omit<Api.WorkflowHandoff, "handler"> & {
   /** Who picks up issues in this column: an `Agent` or `Squad` resource, or a handler object. */
   handler?: Api.WorkflowHandoff["handler"] | AgentOrSquad;
 };
+/** An `IssueWorkflowStep` resource. Its output is the step as Multica stores it. */
+export type IssueWorkflowStepRef = { readonly Type: "Multica.IssueWorkflowStep"; readonly statusKey: Output<string> };
+/** A step written inline, with status keys. */
+export type InlineWorkflowStep = Api.WorkflowStepStatus & StackHandoff;
+/** Moves issues off a status that an update removes from the workflow. */
+export interface WorkflowRemoval {
+  /** The removed status. */
+  from: IssueStatusSpec;
+  /** Where its issues go. It must remain in the workflow. */
+  to: IssueStatusSpec;
+}
 export type IssueWorkflowProps = Omit<Api.IssueWorkflowInput, "steps"> & {
-  /** Board columns in order. Supplying it replaces the column configuration. */
-  steps?: (Api.WorkflowStepStatus & StackHandoff)[];
+  /**
+   * Board columns in order: `IssueWorkflowStep` declarations, or inline steps.
+   * Supplying it replaces the column configuration.
+   */
+  steps?: (IssueWorkflowStepRef | InlineWorkflowStep)[];
+  /**
+   * Where issues go when an update removes their status from the workflow.
+   * An entry applies only on the update that removes its `from` status, so
+   * creating the workflow without it, or deploying again later, moves nothing.
+   */
+  onRemove?: WorkflowRemoval[];
 };
-export type DefaultIssueWorkflowProps = Omit<IssueWorkflowProps, "name" | "statusMapping">;
+export type DefaultIssueWorkflowProps = Omit<IssueWorkflowProps, "name" | "statusMapping" | "onRemove">;
 
 export const workflowSteps = (steps: IssueWorkflowProps["steps"]) =>
-  steps?.map(({ handler, ...step }) => ({
-    ...step,
-    handler: handler && !("type" in handler) ? actor(handler) : handler,
-  }));
+  steps?.map((entry) => {
+    // A resolved step resource is already a wire step.
+    const { handler, ...step } = entry as unknown as InlineWorkflowStep;
+    return { ...step, handler: handler && !("type" in handler) ? actor(handler) : handler };
+  });
 
-export const workflowInput = ({ steps, ...props }: IssueWorkflowProps): Api.IssueWorkflowInput => ({
+export const workflowRemovals = (onRemove: IssueWorkflowProps["onRemove"]) =>
+  (onRemove ?? []).map(({ from, to }) => ({ from: statusKey(from), to: statusKey(to) }));
+
+export const workflowInput = ({ steps, onRemove: _, ...props }: IssueWorkflowProps): Api.IssueWorkflowInput => ({
   ...props, steps: workflowSteps(steps),
 });
 

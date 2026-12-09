@@ -12,6 +12,8 @@ export type {
   AutopilotProps,
   IssueWorkflowProps,
   DefaultIssueWorkflowProps,
+  InlineWorkflowStep,
+  WorkflowRemoval,
   LabelAssignmentKey,
   ProjectProps,
   ProjectResourceProps,
@@ -19,6 +21,9 @@ export type {
   SquadMemberProps,
 } from "./relationships.ts";
 export type { RuntimeSettingsProps } from "./runtimeSettings.ts";
+export type { IssueStatusProps, BuiltInStatusKey } from "./issueStatus.ts";
+export { IssueStatusSpec, WorkflowAssignee } from "./issueWorkflowStep.ts";
+export type { IssueWorkflowStepProps, IssueWorkflowStepAttributes, WorkflowStepAssignee } from "./issueWorkflowStep.ts";
 export type { AutopilotScheduleTriggerProps, AutopilotWebhookTriggerProps, AutopilotCollaboratorProps, WebhookCondition } from "./autopilot.ts";
 export type { McpServerProps } from "./mcpServer.ts";
 export * as McpConfig from "./mcpConfig.ts";

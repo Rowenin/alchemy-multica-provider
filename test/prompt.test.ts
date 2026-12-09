@@ -95,7 +95,7 @@ test("workflow steps, squads, and quick actions accept a prompt", async () => {
   expect(upstream(resources.workflow)).toEqual(["Lead", "Roadmap"]);
   expect(upstream(resources.squad)).toEqual(["Bug", "Lead"]);
   expect(upstream(resources.action)).toEqual(["Roadmap"]);
-  expect(await text(resources.workflow.Props.steps![0]!.instructions, deployed)).toBe(
+  expect(await text((resources.workflow.Props.steps![0] as { instructions?: unknown }).instructions, deployed)).toBe(
     'Triage into the "Roadmap" project (ID p1).',
   );
 });

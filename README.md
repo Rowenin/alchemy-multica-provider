@@ -134,7 +134,66 @@ const usageCount = labels.find((label) => label.id === labelId)?.usageCount;
 
 ## Issue workflows
 
-Each step can reference an existing `statusKey` or request a shared workspace status by name. Multica reuses an active status with the same name. Category, color, and icon apply when creating the status. Use `statusMapping` when an edit removes a status that existing issues still use.
+Declare each column as an `IssueWorkflowStep` inside the workflow's `steps`. A step keeps its status, assignee, instructions, and `next` and `back` routes together, and gets the logical ID `<Workflow>/<Step>`, so editing one step updates it in place. Steps make no requests of their own: the workflow resolves them, checks that each status appears once and that every route points to one of its statuses, then publishes all of them in one update. Array order sets the column order, except that Multica always keeps backlog and todo first and blocked, done, and cancelled last.
+
+Statuses are `IssueStatusSpec` values: `builtIn` for the statuses every workspace has, and `managed` for an `IssueStatus` resource. Declare a custom status once and reference it from any number of workflows. Renaming it keeps its ID, key, and issues.
+
+```ts
+export const NeedsMaintainerInput = Multica.IssueStatus("NeedsMaintainerInput", {
+  name: "Needs maintainer input",
+  category: "started",
+  color: "#3478b9",
+  icon: "half",
+});
+
+const status = {
+  backlog: Multica.IssueStatusSpec.builtIn("backlog"),
+  todo: Multica.IssueStatusSpec.builtIn("todo"),
+  inProgress: Multica.IssueStatusSpec.builtIn("in_progress"),
+  inReview: Multica.IssueStatusSpec.builtIn("in_review"),
+  needsInput: Multica.IssueStatusSpec.managed(NeedsMaintainerInput),
+  done: Multica.IssueStatusSpec.builtIn("done"),
+};
+const Step = Multica.IssueWorkflowStep;
+
+export const DeliveryWorkflow = Multica.IssueWorkflow("DeliveryWorkflow", {
+  name: "Delivery workflow",
+  steps: [
+    Step("Triage", {
+      status: status.todo,
+      assignTo: Multica.WorkflowAssignee.ProjectLead,
+      instructions: "Confirm the scope and write acceptance criteria.",
+      next: status.inProgress,
+    }),
+    Step("Build", { status: status.inProgress, assignTo: BuilderAgent, instructions: "Implement the change.", next: status.inReview, back: status.todo }),
+    Step("Review", {
+      status: status.inReview,
+      assignTo: ReviewSquad,
+      instructions: Multica.prompt`Ask ${ReviewAgent} to review the pull request.`,
+      next: status.done,
+      back: status.inProgress,
+    }),
+    Step("MaintainerDecision", { status: status.needsInput, assignTo: Maintainer, instructions: "Record the decision.", next: status.todo }),
+    Step("Complete", { status: status.done }),
+  ],
+  onRemove: [{ from: status.backlog, to: status.todo }],
+});
+```
+
+| Assignee | `assignTo` | Who picks up the issue |
+| --- | --- | --- |
+| Agent | `BuilderAgent` | The agent |
+| Squad | `ReviewSquad` | The squad |
+| Member | `Multica.WorkspaceMember.lookup({ email })` or a `ProjectMember` | The member |
+| Project lead | `Multica.WorkflowAssignee.ProjectLead` | The lead of the issue's project |
+| Issue creator | `Multica.WorkflowAssignee.IssueCreator` | Whoever created the issue. Current Multica servers reject it in workflow writes. |
+| None | omitted | No automatic handoff. Multica keeps no instructions for the step. |
+
+`onRemove` moves issues off a status when an update removes it from the workflow. An entry applies only on that update: creating the workflow without the status, or deploying again later, moves nothing. Its destination must stay in the workflow. Removing a column never deletes the workspace status.
+
+An existing status with the same name, such as one created by an earlier `newStatus` step, is reported as unowned; deploy with `--adopt` to manage it with `IssueStatus`. Destroying an `IssueStatus` archives it, which Multica refuses while an issue or a workflow still uses it.
+
+Steps can still be written inline. Each one references an existing `statusKey` or requests a shared workspace status by name. Multica reuses an active status with the same name. Category, color, and icon apply when creating the status. Use `statusMapping` when an edit removes a status that existing issues still use.
 
 ```ts
 const workflow = yield* Multica.IssueWorkflow("ReleaseReview", {
@@ -151,7 +210,7 @@ const workflow = yield* Multica.IssueWorkflow("ReleaseReview", {
 return { steps: workflow.steps, owner: workflow.ownerId, projects: workflow.projectIds };
 ```
 
-Use one `DefaultIssueWorkflow` declaration per workspace to edit its built-in workflow. Supplying `steps` replaces the column configuration. Omit it to edit only the description. Removing the declaration leaves the workspace Default in place.
+Use one `DefaultIssueWorkflow` declaration per workspace to edit its built-in workflow. Supplying `steps`, inline or as `IssueWorkflowStep` declarations, replaces the column configuration. Omit it to edit only the description. Removing the declaration leaves the workspace Default in place.
 
 ```ts
 yield* Multica.DefaultIssueWorkflow("WorkspaceDefault", {

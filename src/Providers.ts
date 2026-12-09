@@ -3,7 +3,6 @@ import { issueViewLifecycle, issueViewPreferenceLifecycle, type IssueViewProps, 
 import { mcpServerLifecycle, type McpServerProps } from "./mcpServer.ts";
 import { lookupRuntimeModel, type RuntimeModelSelector, type RuntimeModelAttributes } from "./runtimeModel.ts";
 import {
-  workflowInput,
   type DefaultIssueWorkflowProps,
   type LabelAssignmentInputs,
   type LabelAssignmentKey,
@@ -21,7 +20,8 @@ import {
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { declarable, type Declared, type DeclaredProps } from "./declared.ts";
+import * as Namespace from "alchemy/Namespace";
+import { declarable, resolveDeclarations, type Declared, type DeclaredProps } from "./declared.ts";
 import { Effect, Layer, Schema as S, Stream } from "effect";
 import { api, records, propertyRecord, projectFolderRecord, quickActionRecord, projectMemberRecord, squadMemberRecord, type LabelProps, type RuntimeProfileProps } from "./Api.ts";
 import {
@@ -53,6 +53,13 @@ import { memberLifecycle } from "./squadMember.ts";
 import { agentLifecycle } from "./agent.ts";
 import { agentSkillLifecycle } from "./agentSkill.ts";
 import { skillContent, skillLifecycle, type SkillResourceProps } from "./skill.ts";
+import { issueStatusLifecycle, type IssueStatusAttributes, type IssueStatusProps } from "./issueStatus.ts";
+import { issueWorkflowLifecycle } from "./issueWorkflow.ts";
+import {
+  issueWorkflowStepLifecycle,
+  type IssueWorkflowStepAttributes,
+  type IssueWorkflowStepProps,
+} from "./issueWorkflowStep.ts";
 
 export type { InlineSkillProps, SkillResourceProps } from "./skill.ts";
 
@@ -1248,11 +1255,140 @@ export const IssueViewPreference = declarable<IssueViewPreference>()(Resource<Is
 export const IssueViewPreferenceProvider = () => Provider.effect(IssueViewPreference, Client.use((client) =>
   Effect.succeed(issueViewPreferenceLifecycle(client))));
 
+const StepDeclaration = Symbol.for("alchemy-multica/IssueWorkflowStep");
+type StepDeclaration = { readonly [StepDeclaration]: { id: string; props: unknown } };
+const isStepDeclaration = (value: unknown): value is StepDeclaration =>
+  typeof value === "object" && value !== null && StepDeclaration in value;
+
+/**
+ * Yields a workflow's step declarations so each step's logical ID is
+ * `<Workflow>/<Step>`. What a step references keeps its own logical ID: the
+ * step's props are resolved first, outside the workflow's namespace.
+ */
+function withStepNamespace<C extends (id: string, props: any) => unknown>(resource: C): C {
+  const child = (id: string, step: StepDeclaration) => {
+    const { id: stepId, props } = step[StepDeclaration];
+    return Effect.flatMap(resolveDeclarations(props as never), (resolvedProps) =>
+      Namespace.push(id, stepResource(stepId, resolvedProps as never)));
+  };
+  return new Proxy(resource, {
+    apply: (target, self, [id, props]: [string, { steps?: unknown }]) =>
+      Reflect.apply(target, self, [
+        id,
+        Array.isArray(props?.steps)
+          ? { ...props, steps: props.steps.map((step) => (isStepDeclaration(step) ? child(id, step) : step)) }
+          : props,
+      ]),
+  });
+}
+
+export type IssueStatus = Resource<
+  "Multica.IssueStatus", IssueStatusProps, IssueStatusAttributes, never, Providers, { id: string }
+>;
+/**
+ * A custom workspace issue status. Workflows share statuses, so declare one
+ * once and reference it from each workflow step with `IssueStatusSpec.managed`.
+ *
+ * Renaming the status keeps its ID, its key, and the issues on it. Changing
+ * `category` or `key` replaces it. Destroying the resource archives the
+ * status, which Multica refuses while an issue or a workflow still uses it.
+ *
+ * A status with the same name that already exists, such as one a workflow
+ * created with `newStatus`, is reported as unowned. Deploy with `--adopt` to
+ * manage it.
+ *
+ * ### Declaring a status
+ * **Example:** A status for issues waiting on a maintainer
+ * ```typescript
+ * export const NeedsMaintainerInput = Multica.IssueStatus("NeedsMaintainerInput", {
+ *   name: "Needs maintainer input",
+ *   category: "started",
+ *   color: "#3478b9",
+ *   icon: "half",
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
+export const IssueStatus = declarable<IssueStatus>()(Resource<IssueStatus>("Multica.IssueStatus"));
+export const IssueStatusProvider = () =>
+  Provider.effect(IssueStatus, Client.use((client) => Effect.succeed(issueStatusLifecycle(client))));
+
+export type IssueWorkflowStep = Resource<
+  "Multica.IssueWorkflowStep", IssueWorkflowStepProps, IssueWorkflowStepAttributes, never, Providers
+>;
+/**
+ * One column of an `IssueWorkflow`: its status, who picks up issues that
+ * enter it, their instructions, and where they move the issue next or back.
+ *
+ * Declare steps in the workflow's `steps`, unyielded. Each gets the logical ID
+ * `<Workflow>/<Step>`, so editing a step updates it in place. A step makes no
+ * request of its own: the workflow resolves every step, checks the routes,
+ * and publishes them in one update. The order of `steps` sets the column
+ * order, except that Multica keeps backlog and todo first and blocked, done,
+ * and cancelled last.
+ *
+ * ### Declaring steps
+ * **Example:** Triage, build, and review with routes between them
+ * ```typescript
+ * const status = {
+ *   todo: Multica.IssueStatusSpec.builtIn("todo"),
+ *   inProgress: Multica.IssueStatusSpec.builtIn("in_progress"),
+ *   inReview: Multica.IssueStatusSpec.builtIn("in_review"),
+ *   done: Multica.IssueStatusSpec.builtIn("done"),
+ * };
+ * const Step = Multica.IssueWorkflowStep;
+ *
+ * export const Delivery = Multica.IssueWorkflow("Delivery", {
+ *   name: "Delivery",
+ *   steps: [
+ *     Step("Triage", {
+ *       status: status.todo,
+ *       assignTo: Multica.WorkflowAssignee.ProjectLead,
+ *       instructions: "Confirm the scope and write acceptance criteria.",
+ *       next: status.inProgress,
+ *     }),
+ *     Step("Build", {
+ *       status: status.inProgress,
+ *       assignTo: Builder,
+ *       instructions: "Implement the change and link the pull request.",
+ *       next: status.inReview,
+ *       back: status.todo,
+ *     }),
+ *     Step("Review", {
+ *       status: status.inReview,
+ *       assignTo: Reviewers,
+ *       instructions: Multica.prompt`Review the pull request against the acceptance criteria.`,
+ *       next: status.done,
+ *       back: status.inProgress,
+ *     }),
+ *     Step("Complete", { status: status.done }),
+ *   ],
+ * });
+ * ```
+ *
+ * @resource
+ * @product Multica
+ */
+const stepResource = declarable<IssueWorkflowStep>()(Resource<IssueWorkflowStep>("Multica.IssueWorkflowStep"));
+export const IssueWorkflowStep = Object.assign(
+  (id: string, props: DeclaredProps<IssueWorkflowStepProps>): Effect.Effect<IssueWorkflowStep, never, Providers> =>
+    Object.assign(stepResource(id, props), { [StepDeclaration]: { id, props } }),
+  { Type: "Multica.IssueWorkflowStep" as const },
+);
+export const IssueWorkflowStepProvider = () =>
+  Provider.effect(stepResource, Effect.succeed(issueWorkflowStepLifecycle()));
+
 export type IssueWorkflow = Managed<"IssueWorkflow", IssueWorkflowProps, "issueWorkflow">;
 /**
  * A named issue workflow: the board columns, who handles each column, and where
  * issues move next. Projects opt in with `workflow`; the rest use the workspace
  * Default (manage that one with `DefaultIssueWorkflow`).
+ *
+ * Declare columns as `IssueWorkflowStep` child resources (see there), or
+ * inline as below. `onRemove` moves issues off a status on the update that
+ * removes it.
  *
  * Alchemy writes no ownership marker; it finds a workflow whose create response
  * was lost by its name. Destroying the resource deletes the workflow. Multica
@@ -1317,31 +1453,10 @@ export type IssueWorkflow = Managed<"IssueWorkflow", IssueWorkflowProps, "issueW
  * @resource
  * @product Multica
  */
-export const IssueWorkflow = declarable<IssueWorkflow>()(Resource<IssueWorkflow>("Multica.IssueWorkflow"));
+const issueWorkflowResource = declarable<IssueWorkflow>()(Resource<IssueWorkflow>("Multica.IssueWorkflow"));
+export const IssueWorkflow = withStepNamespace(issueWorkflowResource);
 export const IssueWorkflowProvider = () =>
-  Provider.effect(
-    IssueWorkflow,
-    Effect.gen(function* () {
-      const client = yield* Client;
-      const issueWorkflows = api(client).issueWorkflows;
-      const service = lifecycle(mapInputs(issueWorkflows, workflowInput), () =>
-        issueWorkflows
-          .listPage()
-          .pipe(Effect.map((items) => items.filter((workflow) => !workflow.isDefault))),
-        {
-          client, type: "Multica.IssueWorkflow", noun: "issue workflow", creator: (row) => row.ownerId,
-          matches: (props: { name: string }) => (row) => sameText(row.name, props.name),
-        },
-      );
-      return {
-        ...service,
-        reconcile: (args) => service.reconcile({
-          ...args,
-          news: { ...args.news, steps: args.news.steps ?? (args.olds?.steps ? [] : undefined) },
-        }),
-      };
-    }),
-  );
+  Provider.effect(issueWorkflowResource, Client.use((client) => Effect.succeed(issueWorkflowLifecycle(client))));
 
 export type SystemWakeup = Resource<
   "Multica.SystemWakeup", SystemWakeupProps, SystemWakeupAttributes, never, Providers, Pick<SystemWakeupProps, "rule">
@@ -1395,9 +1510,10 @@ export type DefaultIssueWorkflow = Resource<
  * @resource
  * @product Multica
  */
-export const DefaultIssueWorkflow = declarable<DefaultIssueWorkflow>()(Resource<DefaultIssueWorkflow>("Multica.DefaultIssueWorkflow"));
+const defaultIssueWorkflowResource = declarable<DefaultIssueWorkflow>()(Resource<DefaultIssueWorkflow>("Multica.DefaultIssueWorkflow"));
+export const DefaultIssueWorkflow = withStepNamespace(defaultIssueWorkflowResource);
 export const DefaultIssueWorkflowProvider = () =>
-  Provider.effect(DefaultIssueWorkflow, Client.use((client) => Effect.succeed(defaultWorkflowLifecycle(client))));
+  Provider.effect(defaultIssueWorkflowResource, Client.use((client) => Effect.succeed(defaultWorkflowLifecycle(client))));
 
 export type McpServer = Managed<"McpServer", McpServerProps, "mcpServer">;
 /**
@@ -1664,11 +1780,13 @@ export const providers = (options?: ClientOptions) =>
       AutopilotCollaborator,
       scheduleTriggerResource,
       AutopilotWebhookTrigger,
-      DefaultIssueWorkflow,
+      defaultIssueWorkflowResource,
       SystemWakeup,
       IssueView,
       IssueViewPreference,
-      IssueWorkflow,
+      issueWorkflowResource,
+      stepResource,
+      IssueStatus,
       Label,
       assignmentResource,
       workspaceMemberReference,
@@ -1701,6 +1819,8 @@ export const providers = (options?: ClientOptions) =>
         IssueViewProvider(),
         IssueViewPreferenceProvider(),
         IssueWorkflowProvider(),
+        IssueWorkflowStepProvider(),
+        IssueStatusProvider(),
         LabelProvider(),
         LabelAssignmentProvider(),
         WorkspaceMemberProvider(),
