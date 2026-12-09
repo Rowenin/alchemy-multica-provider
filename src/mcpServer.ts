@@ -5,12 +5,15 @@ import { Effect, Redacted, Schema as S } from "effect";
 import { records, type McpServerConfig } from "./Api.ts";
 import type { MulticaClient, MulticaError } from "./Client.ts";
 
-export interface McpServerProps {
-  /** Server name, unique in the workspace. */
+/** An MCP server: deploy it with `McpServer`, or list it in an agent's `mcpServers` to keep it on that agent alone. */
+export interface McpServerSpec {
+  /** Server name. Unique in the workspace, and the name the runtime mounts it under. */
   name: string;
   /** Server configuration. It is sent as a secret because it may hold tokens and headers. */
   config: Redacted.Redacted<McpServerConfig>;
 }
+
+export type McpServerProps = McpServerSpec;
 
 type Server = typeof records.mcpServer.Type;
 

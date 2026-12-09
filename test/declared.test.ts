@@ -86,14 +86,14 @@ test("declarations nested in arrays and objects are resolved", async () => {
   const Checklist = Skill("Checklist", { name: "checklist", content: "# Checklist" });
   const { value } = await inStack(Effect.gen(function* () {
     const agent = yield* Agent("Writer", {
-      name: "Writer", runtimeId: "runtime", mcpServers: [{ server: Docs, enabled: true }], skills: [Checklist, "existing"],
+      name: "Writer", runtimeId: "runtime", mcpServers: [{ server: Docs, enabled: true }, Docs], skills: [Checklist, "existing"],
     });
     const view = yield* IssueView("Queue", {
       name: "Queue", query: { projectFilters: [Roadmap, "other"], assigneeFilters: [Reviewer] },
     });
     return { agent, view, docs: yield* Docs, checklist: yield* Checklist, project: yield* Roadmap };
   }));
-  expect(value.agent.Props.mcpServers![0]!.server).toBe(value.docs);
+  expect(value.agent.Props.mcpServers).toEqual([{ server: value.docs, enabled: true }, value.docs]);
   expect(value.agent.Props.skills).toEqual([value.checklist, "existing"]);
   expect(upstream(value.agent)).toEqual(["Checklist", "Docs"]);
   expect(value.view.Props.query!.projectFilters).toEqual([value.project, "other"]);

@@ -1,6 +1,7 @@
 import type { Redacted } from "effect";
 import type { Output } from "alchemy/Output";
 import type * as Api from "./Api.ts";
+import type { McpServerSpec } from "./mcpServer.ts";
 import { statusKey, type IssueStatusSpec } from "./issueWorkflowStep.ts";
 
 type Ref<Name extends string> = { readonly Type: `Multica.${Name}`; readonly id: Output<string> };
@@ -57,6 +58,18 @@ export interface AgentApp {
   /** How much the agent may do with the toolkit. */
   level?: "read" | "confirm_writes" | "write";
 }
+type McpServerBinding = Choice<
+  { /** An `McpServer` resource or server ID. */ server: Ref<"McpServer"> | string },
+  { /** Workspace MCP server ID. */ serverId: string }
+> & {
+  /**
+   * Whether the bound server is active.
+   * @default true
+   */
+  enabled?: boolean;
+};
+export type McpServerEntry = McpServerSpec | Ref<"McpServer"> | McpServerBinding;
+
 export type AgentSettings = {
   /** Agent status, for example `offline` to pause it. */
   status?: Api.AgentStatus;
@@ -66,19 +79,12 @@ export type AgentSettings = {
   template?: string;
   /** Environment variables for the agent's runtime, sent as secrets. */
   customEnv?: Record<string, Redacted.Redacted<string>>;
-  /** Inline MCP servers, by name, or a whole MCP document. `null` clears it. */
-  mcpConfig?: Record<string, Redacted.Redacted<Api.McpServerConfig>> | Redacted.Redacted<Api.AgentMcpConfig> | null;
-  /** Workspace MCP servers to attach. Servers left out of a later list are detached. */
-  mcpServers?: (Choice<
-    { /** An `McpServer` resource or server ID. */ server: Ref<"McpServer"> | string },
-    { /** Workspace MCP server ID. */ serverId: string }
-  > & {
-    /**
-     * Whether the attached server is active.
-     * @default true
-     */
-    enabled?: boolean;
-  })[];
+  /**
+   * MCP servers for the agent. A spec (`{ name, config }`) is written to the agent
+   * alone, and the list holds all of them. An `McpServer` resource or workspace
+   * server ID is bound by reference; servers left out of a later list are detached.
+   */
+  mcpServers?: McpServerEntry[];
   /** Runtime-provided skills to turn off. */
   disabledRuntimeSkills?: RuntimeSkillOverride[];
   /** Skills attached to the agent. This list replaces the agent's skills; use `AgentSkill` to manage one at a time. */
@@ -102,9 +108,24 @@ export type AgentProps = Omit<Api.AgentInput, "runtimeId" | "model" | "mcpConfig
       }
   );
 
-export const agentInput = ({ runtime, runtimeId, model, mcpServers, ...fields }: AgentProps) => {
-  const props = { ...fields, ...(mcpServers && { mcpServers: mcpServers.map(({ server, serverId, enabled }) =>
-    ({ serverId: server === undefined ? serverId! : id(server), enabled })) }) };
+// review.md §2: the engine passes a resolved `McpServer` as its output record, with no `Type` tag.
+const isSpec = (entry: McpServerEntry): entry is McpServerSpec => "config" in entry;
+const binding = (entry: Ref<"McpServer"> | McpServerBinding) =>
+  "server" in entry || "serverId" in entry
+    ? { serverId: entry.server === undefined ? entry.serverId! : id(entry.server), enabled: entry.enabled }
+    : { serverId: id(entry), enabled: undefined as boolean | undefined };
+
+export const agentInput = (input: AgentProps) => {
+  const { runtime, runtimeId, model, mcpServers, ...fields } = input;
+  const inline = mcpServers?.filter(isSpec);
+  // Props saved by 0.1.0-beta.8 and earlier carry `mcpConfig`; only its presence is read, to clear it.
+  const legacy = (input as { mcpConfig?: unknown }).mcpConfig as McpServerSpec[] | null | undefined;
+  const mcpConfig = inline?.length ? inline : legacy ?? undefined;
+  const props = {
+    ...fields,
+    ...(mcpConfig && { mcpConfig }),
+    ...(mcpServers && { mcpServers: mcpServers.filter((entry): entry is Ref<"McpServer"> | McpServerBinding => !isSpec(entry)).map(binding) }),
+  };
   if (runtime && typeof runtime === "object") {
     if ("runtime" in runtime)
       return { ...props, runtimeId: id(runtime.runtime), model: runtime.model };

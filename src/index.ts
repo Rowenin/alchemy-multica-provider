@@ -25,7 +25,7 @@ export type { IssueStatusProps, BuiltInStatusKey } from "./issueStatus.ts";
 export { IssueStatusSpec, WorkflowAssignee } from "./issueWorkflowStep.ts";
 export type { IssueWorkflowStepProps, IssueWorkflowStepAttributes, WorkflowStepAssignee } from "./issueWorkflowStep.ts";
 export type { AutopilotScheduleTriggerProps, AutopilotWebhookTriggerProps, AutopilotCollaboratorProps, WebhookCondition } from "./autopilot.ts";
-export type { McpServerProps } from "./mcpServer.ts";
+export type { McpServerProps, McpServerSpec } from "./mcpServer.ts";
 export * as McpConfig from "./mcpConfig.ts";
 export type { IssueViewProps, IssueViewPreferenceProps } from "./issueView.ts";
 export type { IssueViewQuery, PropertyFilter, PropertyFilterValue } from "./issueViewQuery.ts";

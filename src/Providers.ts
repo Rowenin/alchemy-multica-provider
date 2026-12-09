@@ -834,22 +834,29 @@ export type Agent = Managed<"Agent", AgentProps, "agent">;
  * ```
  *
  * ### Skills and MCP servers
- * `skills` replaces the agent's skill list. `mcpServers` attaches workspace MCP
- * servers and detaches servers removed from the list.
+ * `skills` replaces the agent's skill list. `mcpServers` takes MCP server specs
+ * and `McpServer` resources. A spec (`{ name, config }`) stays on this agent
+ * alone, and the specs in the list are all of the agent's own servers. A
+ * resource or `{ serverId }` is bound by reference; bindings left out of a later
+ * list are detached, and bindings made elsewhere are kept. A spec may not share
+ * a name with a server bound in the same list.
  *
- * **Example:** Agent with skills and an MCP server
+ * **Example:** Agent with skills, a shared server, and its own local server
  * ```typescript
  * const runtime = Multica.Runtime.lookup({ name: "Build host" });
  * const Checklist = Multica.Skill("Checklist", { name: "checklist", content: "# Checklist" });
  * const Docs = Multica.McpServer("Docs", {
  *   name: "docs",
- *   config: Redacted.make({ type: "http", url: "https://mcp.example.com/docs" }),
+ *   config: Multica.McpConfig.make({ type: "http", url: "https://mcp.example.com/docs" }),
  * });
  * const writer = yield* Multica.Agent("Writer", {
  *   name: "Writer",
  *   runtime,
  *   skills: [Checklist],
- *   mcpServers: [{ server: Docs }],
+ *   mcpServers: [
+ *     Docs,
+ *     { name: "files", config: Multica.McpConfig.make({ command: "npx", args: ["-y", "mcp-server-filesystem", "/srv/data"] }) },
+ *   ],
  * });
  * ```
  *
@@ -1517,8 +1524,9 @@ export const DefaultIssueWorkflowProvider = () =>
 
 export type McpServer = Managed<"McpServer", McpServerProps, "mcpServer">;
 /**
- * A workspace MCP server that agents attach through their `mcpServers` prop. The
- * configuration is sent as a secret.
+ * A workspace MCP server that agents attach through their `mcpServers` prop. Its
+ * props are an MCP server spec, the same `{ name, config }` an agent can hold
+ * inline. The configuration is sent as a secret.
  *
  * MCP servers have no field for an ownership marker. If a server with the same
  * name already exists, Alchemy reports it as unowned and adopts it only with
@@ -1530,7 +1538,7 @@ export type McpServer = Managed<"McpServer", McpServerProps, "mcpServer">;
  * ```typescript
  * const docs = yield* Multica.McpServer("Docs", {
  *   name: "docs",
- *   config: Redacted.make({
+ *   config: Multica.McpConfig.make({
  *     type: "http",
  *     url: "https://mcp.example.com/docs",
  *     headers: { Authorization: "Bearer docs-token" },
@@ -1542,7 +1550,7 @@ export type McpServer = Managed<"McpServer", McpServerProps, "mcpServer">;
  * ```typescript
  * const files = yield* Multica.McpServer("Files", {
  *   name: "files",
- *   config: Redacted.make({ command: "npx", args: ["-y", "mcp-server-filesystem", "/srv/data"] }),
+ *   config: Multica.McpConfig.make({ command: "npx", args: ["-y", "mcp-server-filesystem", "/srv/data"] }),
  * });
  * ```
  *

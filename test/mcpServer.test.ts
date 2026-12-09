@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Unowned } from "alchemy/AdoptPolicy";
 import { Effect, Redacted } from "effect";
-import { McpConfig, makeClient, type AgentMcpConfig, type McpServer, type McpServerConfig } from "../src/index.ts";
+import { McpConfig, makeClient, type McpServer, type McpServerConfig, type McpServerProps, type McpServerSpec } from "../src/index.ts";
 import { agentInput } from "../src/relationships.ts";
 import { mcpServerLifecycle } from "../src/mcpServer.ts";
 
@@ -51,24 +51,27 @@ test("workspace MCP server create recovery, UUID binding, rename, config update 
   expect(await Effect.runPromise(service.lookup(updated))).toBeUndefined();
 });
 
-test("shared and inline MCP configs use the same typed server entries", () => {
+test("one spec deploys as a workspace server or stays inline on an agent", () => {
   const docs = { type: "sse", url: "https://docs.example/events" } satisfies McpServerConfig;
-  const config = {
-    mcpServers: { docs, local: { command: "docs", args: ["serve"], env: { FORMAT: "json" } } },
-    mcp: { inherited: { enabled: false }, native: { type: "local", command: ["docs", "serve"] } },
-  } satisfies AgentMcpConfig;
-  const wrapped = McpConfig.make(config);
-  expect(Redacted.isRedacted(wrapped)).toBe(true);
-  expect(Redacted.value(wrapped)).toBe(config);
-  expect(String(wrapped)).not.toContain(docs.url);
+  const spec = { name: "docs", config: McpConfig.make(docs) } satisfies McpServerSpec;
+  const props: McpServerProps = spec;
+  expect(props).toBe(spec);
+  expect(Redacted.isRedacted(spec.config)).toBe(true);
+  expect(String(spec.config)).not.toContain(docs.url);
 
-  // @ts-expect-error The helper checks the entry inside the server map.
-  McpConfig.make({ mcpServers: { docs: { type: "http", urrl: "typo" } } });
+  const local = { name: "local", config: McpConfig.make({ command: "docs", args: ["serve"], env: { FORMAT: "json" } }) };
+  const shared = { id: "server", workspaceId: "ws", name: "shared", transport: "http" } as unknown as McpServer;
+  const desired = agentInput({ name: "reviewer", runtime: "rt", mcpServers: [spec, shared, local, { serverId: "other", enabled: false }] });
+  expect(desired.mcpConfig).toEqual([spec, local]);
+  expect(desired.mcpServers).toEqual([{ serverId: "server", enabled: undefined }, { serverId: "other", enabled: false }]);
+  expect(agentInput({ name: "reviewer", runtime: "rt", mcpServers: [shared] })).not.toHaveProperty("mcpConfig");
 
   // @ts-expect-error A remote server requires url.
   const missingUrl: McpServerConfig = { type: "http", urrl: "https://docs.example" };
   // @ts-expect-error HTTP headers must be strings.
   const badHeader: McpServerConfig = { url: "https://docs.example", headers: { Count: 1 } };
-  // @ts-expect-error Inline configuration takes a server map.
-  const badDocument: AgentMcpConfig = { command: "docs" };
+  // @ts-expect-error A spec takes a name.
+  const unnamed: McpServerSpec = { config: McpConfig.make(docs) };
+  // @ts-expect-error The config is wrapped as a secret.
+  const plain: McpServerSpec = { name: "docs", config: docs };
 });
