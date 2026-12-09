@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -117,7 +118,7 @@ export function skillLifecycle(client: MulticaClient) {
       return typeof owner === "string" ? owner : undefined;
     },
   });
-  const refresh = client.callAs(records.skill);
+  const refresh = client.runAs(records.skill);
 
   return {
     ...service,
@@ -154,7 +155,7 @@ export function skillLifecycle(client: MulticaClient) {
         const target = current
           ? yield* skills.update(current.id, { config: sourceConfig, baseRevision: current.revision })
           : yield* skills.create({ name, description, config: sourceConfig });
-        const imported = yield* refresh("RefreshSkill", { params: { id: target.id } });
+        const imported = yield* refresh(Multica.refreshSkill, { id: target.id });
         if (imported.name === name && (description === undefined || imported.description === description)) return imported;
         return yield* skills.update(target.id, {
           name,

@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Stream } from "effect";
 import { api } from "./Api.ts";
 import type { MulticaClient } from "./Client.ts";
@@ -16,21 +17,21 @@ export function projectLifecycle(client: MulticaClient) {
       : yield* projects.create({ ...fields, workflowId });
     const params = { id: project.id };
     if (workflowId !== undefined && (project.workflowId ?? null) !== workflowId) {
-      yield* client.call("SetProjectWorkflow", {
-        params, json: { workflow_id: workflowId, status_mapping: statusMapping },
+      yield* client.run(Multica.setProjectWorkflow, {
+        projectId: project.id, workflow_id: workflowId, status_mapping: statusMapping, dry_run: false,
       });
       project = yield* projects.get(project.id);
     }
     if (project.visibility === "private") {
       for (const userId of removedMembers) {
         if (project.leadType === "member" && project.leadId === userId) continue;
-        yield* client.call("RemoveProjectMember", { params: { ...params, userId } }).pipe(
+        yield* client.run(Multica.removeProjectMember, { ...params, userId }).pipe(
           Effect.catchIf((error) => error.status === 404, () => Effect.undefined),
         );
       }
     }
     if (subscribed !== undefined)
-      yield* client.call(subscribed ? "SubscribeToProject" : "UnsubscribeFromProject", { params });
+      yield* client.run(subscribed ? Multica.subscribeToProject : Multica.unsubscribeFromProject, params);
     return project;
   });
   const service = lifecycle({

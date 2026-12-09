@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isDeepStrictEqual } from "node:util";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
@@ -97,8 +98,8 @@ const fields = (props: IssueViewProps, instanceId: string) => ({
 });
 
 export function issueViewLifecycle(client: Client) {
-  const list = () => client.callAs(S.Array(records.issueView))("ListIssueViews", { query: { scope_type: "all" } });
-  const lookup = ({ id }: { id: string }) => client.callAs(records.issueView)("GetIssueViewByID", { params: { id } }).pipe(
+  const list = () => client.runAs(S.Array(records.issueView))(Multica.listIssueViews, { scope_type: "all" });
+  const lookup = ({ id }: { id: string }) => client.runAs(records.issueView)(Multica.getIssueView, { id }).pipe(
     Effect.catchIf((e) => e.status === 404, () => Effect.undefined),
   );
   const recover = (instanceId: string) => list().pipe(Effect.flatMap((rows) => {
@@ -133,14 +134,12 @@ export function issueViewLifecycle(client: Client) {
     reconcile: Effect.fn(function* ({ news, output, instanceId }: { news: IssueViewProps; output?: View; instanceId: string }) {
       const row = (output && (yield* lookup(output))) ?? (yield* recover(instanceId));
       const desired = fields(news, instanceId);
-      if (!row) return yield* client.callAs(records.issueView)("CreateIssueView", { json: { ...target(news), ...desired } });
+      if (!row) return yield* client.runAs(records.issueView)(Multica.createIssueView, { ...target(news), ...desired });
       if (moved(row, news)) return yield* new MulticaError({ message: "Changing issue view scope requires replacement" });
       if (!changed(row, news, instanceId)) return row;
-      return yield* client.callAs(records.issueView)("UpdateIssueView", {
-        params: { id: row.id }, json: { ...desired, expected_revision: row.revision },
-      });
+      return yield* client.runAs(records.issueView)(Multica.updateIssueView, { id: row.id, ...desired, expected_revision: row.revision });
     }),
-    delete: ({ output }: { output: View }) => client.call("DeleteIssueView", { params: { id: output.id } }).pipe(
+    delete: ({ output }: { output: View }) => client.run(Multica.deleteIssueView, { id: output.id }).pipe(
       Effect.asVoid, Effect.catchIf((e) => e.status === 404, () => Effect.void),
     ),
   };
@@ -157,7 +156,7 @@ function preferenceDocument({ prefs = {}, order = prefs.order, hidden = prefs.hi
 
 export function issueViewPreferenceLifecycle(client: Client) {
   const readPreference = (query: { scope_type: string; scope_id: string }) =>
-    client.callAs(records.issueViewPreference)("GetIssueViewPreference", { query }).pipe(
+    client.runAs(records.issueViewPreference)(Multica.getIssueViewPreference, query).pipe(
       Effect.catchIf((e) => e.status === 404, () => Effect.undefined),
     );
   return {
@@ -168,9 +167,7 @@ export function issueViewPreferenceLifecycle(client: Client) {
       if (scopeMoved(news, output.scopeType, output.scopeId)) return { action: "replace" as const };
       if (isResolved(news) && !isDeepStrictEqual(preferenceDocument(news), output.prefs)) return { action: "update" as const };
     }),
-    reconcile: ({ news }: { news: IssueViewPreferenceProps }) => client.callAs(records.issueViewPreference)("PutIssueViewPreference", {
-      json: { ...target(news), prefs: preferenceDocument(news) },
-    }),
+    reconcile: ({ news }: { news: IssueViewPreferenceProps }) => client.runAs(records.issueViewPreference)(Multica.putIssueViewPreference, { ...target(news), prefs: preferenceDocument(news) }),
     // Preferences belong to the signed-in member. Destroy releases management.
     delete: () => Effect.void,
   };

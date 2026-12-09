@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { Effect, Schema as S } from "effect";
 import { quickActionRecord } from "./Api.ts";
 import { MulticaError, type MulticaClient } from "./Client.ts";
@@ -51,9 +52,7 @@ export const quickActionInput = ({ assignee, name, prompt, ...props }: QuickActi
 
 export function quickActionLifecycle(client: MulticaClient) {
   const list = () =>
-    client.callAs(S.Struct({ quick_actions: S.Array(quickActionRecord) }))("ListQuickActions", {
-      query: { include_archived: "true" },
-    }).pipe(Effect.map((body) => body.quick_actions));
+    client.runAs(S.Struct({ quick_actions: S.Array(quickActionRecord) }))(Multica.listQuickActions, { include_archived: "true" }).pipe(Effect.map((body) => body.quick_actions));
   const get = (id: string) =>
     list().pipe(Effect.flatMap((rows) => {
       const row = rows.find((entry) => entry.id === id);
@@ -61,9 +60,9 @@ export function quickActionLifecycle(client: MulticaClient) {
     }));
   const service = lifecycle<Wire, QuickAction, { name: string }>({
     get,
-    create: (props) => client.callAs(quickActionRecord)("CreateQuickAction", { json: wire(props) }),
-    update: (id, props) => client.callAs(quickActionRecord)("UpdateQuickAction", { params: { id }, json: wire(props) }),
-    remove: (id) => client.call("DeleteQuickAction", { params: { id } }).pipe(Effect.asVoid),
+    create: (props) => client.runAs(quickActionRecord)(Multica.createQuickAction, wire(props) as Multica.CreateQuickActionRequest),
+    update: (id, props) => client.runAs(quickActionRecord)(Multica.updateQuickAction, { id, ...wire(props) }),
+    remove: (id) => client.run(Multica.deleteQuickAction, { id }).pipe(Effect.asVoid),
   }, list, {
     client, type: "Multica.QuickAction", noun: "quick action", active: () => true,
     creator: (row) => row.createdById,

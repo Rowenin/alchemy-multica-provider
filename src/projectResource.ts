@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
@@ -21,13 +22,9 @@ function matchesRef(row: Attachment, desired: Desired) {
 
 export function attachmentLifecycle(client: MulticaClient) {
   const list = (projectId: string) =>
-    client.callAs(S.Struct({ resources: S.Array(projectResourceRecord) }))("ListProjectResources", {
-      params: { id: projectId },
-    }).pipe(Effect.map((data) => data.resources), Effect.catchIf((e) => e.status === 404, () => Effect.succeed([])));
+    client.runAs(S.Struct({ resources: S.Array(projectResourceRecord) }))(Multica.listProjectResources, { projectId }).pipe(Effect.map((data) => data.resources), Effect.catchIf((e) => e.status === 404, () => Effect.succeed([])));
   const lookup = (key: Key) => list(key.projectId).pipe(Effect.map((rows) => rows.find((row) => row.id === key.id)));
-  const remove = (key: Key) => client.call("DeleteProjectResource", {
-    params: { id: key.projectId, resourceId: key.id },
-  }).pipe(Effect.asVoid, Effect.catchIf((e) => e.status === 404, () => Effect.undefined));
+  const remove = (key: Key) => client.run(Multica.deleteProjectResource, { projectId: key.projectId, resourceId: key.id }).pipe(Effect.asVoid, Effect.catchIf((e) => e.status === 404, () => Effect.undefined));
   const recover = (props: ProjectResourceProps) => {
     const desired = projectResourceInput(props);
     return list(desired.projectId).pipe(Effect.map((rows) => rows.find((row) => matchesRef(row, desired))));
@@ -46,15 +43,14 @@ export function attachmentLifecycle(client: MulticaClient) {
       const { projectId, resourceType, ...fields } = projectResourceInput(news);
       const moved = output && (projectId !== output.projectId || resourceType !== output.resourceType);
       const existing = output && !moved ? yield* lookup(output) : yield* recover(news);
-      const params = { id: projectId };
       const result = existing
-        ? yield* client.callAs(projectResourceRecord)("UpdateProjectResource", {
-            params: { ...params, resourceId: existing.id },
-            json: wireFields({ ...fields, label: fields.label ?? (olds?.label != null ? null : fields.label) }),
-          })
-        : yield* client.callAs(projectResourceRecord)("CreateProjectResource", {
-            params, json: wireFields({ ...fields, resourceType }),
-          });
+        ? yield* client.runAs(projectResourceRecord)(Multica.updateProjectResource, {
+            projectId, resourceId: existing.id,
+            ...wireFields({ ...fields, label: fields.label ?? (olds?.label != null ? null : fields.label) }),
+          } as Multica.UpdateProjectResourceRequest)
+        : yield* client.runAs(projectResourceRecord)(Multica.createProjectResource, {
+            projectId, ...wireFields({ ...fields, resourceType }),
+          } as Multica.CreateProjectResourceRequest2);
       if (moved) yield* remove(output);
       return result;
     }),

@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
@@ -106,19 +107,21 @@ const keepOptionIds = (wire: Wire, current?: Record_): Wire => {
 
 export function propertyLifecycle(client: MulticaClient) {
   const list = () =>
-    client.callAs(S.Struct({ properties: S.Array(propertyRecord) }))("ListProperties", {
-      query: { include_archived: "true", include_usage: "false" },
-    }).pipe(Effect.map((body) => body.properties));
-  const get = (id: string) => client.callAs(propertyRecord)("GetProperty", { params: { id } });
+    client.runAs(S.Struct({ properties: S.Array(propertyRecord) }))(Multica.listProperties, { include_archived: true, include_usage: false }).pipe(Effect.map((body) => body.properties));
+  const get = (id: string) => client.request("GET", "/api/properties/" + encodeURIComponent(id)).pipe(
+    Effect.flatMap((data) => S.decodeUnknownEffect(propertyRecord)(data).pipe(
+      Effect.mapError(() => new MulticaError({ message: "Unexpected Multica response", body: data })),
+    )),
+  );
   const patch = (id: string, { type: _, ...body }: Partial<Wire>) =>
-    client.callAs(propertyRecord)("UpdateProperty", { params: { id }, json: body });
+    client.runAs(propertyRecord)(Multica.updateProperty, { id, ...body } as Multica.UpdatePropertyRequest);
   const service = lifecycle<Wire, Record_, { name: string }>({
     get,
     // Names stay taken after archiving, so a property destroyed earlier is restored.
     create: Effect.fn(function* (props) {
       const taken = (yield* list()).find((row) => sameText(row.name.toLowerCase(), props.name.toLowerCase()));
       const { archived: _, ...body } = props;
-      if (!taken) return yield* client.callAs(propertyRecord)("CreateProperty", { json: body });
+      if (!taken) return yield* client.runAs(propertyRecord)(Multica.createProperty, body as Multica.CreatePropertyRequest);
       const archived = taken.archived && taken;
       // A live match reaches here only when a type change replaces a property under the same name.
       if (!archived || archived.type !== props.type)

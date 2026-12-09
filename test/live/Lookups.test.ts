@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect, Schedule, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, runtimeId } from "./support.ts";
 
@@ -14,7 +15,7 @@ const catalog = S.Struct({
 
 test.provider.skipIf(!live)("workspace member lookup resolves the token's user by email", (stack) =>
   Effect.gen(function* () {
-    const user = yield* (yield* Multica.Client).callAs(me)("GetMe");
+    const user = yield* (yield* Multica.Client).runAs(me)(Api.getMe, {});
     yield* stack.destroy();
     const found = yield* stack.deploy(
       Effect.sync(() => {
@@ -32,10 +33,10 @@ test.provider.skipIf(!live || !runtimeId)("runtime and runtime model lookups res
   Effect.gen(function* () {
     const client = yield* Multica.Client;
     const params = { runtimeId: runtimeId! };
-    const started = yield* client.callAs(catalog)("InitiateListModels", { params });
+    const started = yield* client.runAs(catalog)(Api.initiateListModels, params);
     const discovered = started.status === "completed"
       ? started
-      : yield* client.callAs(catalog)("GetModelListRequest", { params: { ...params, requestId: started.id } }).pipe(
+      : yield* client.runAs(catalog)(Api.getListModelsResult, { ...params, requestId: started.id }).pipe(
           Effect.repeat({ schedule: Schedule.spaced("1 second"), until: (row) => row.status === "completed", times: 30 }),
         );
     const modelId = discovered.models?.[0]?.id;

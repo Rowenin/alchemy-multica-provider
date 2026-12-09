@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { projectFolderListing } from "../../src/Api.ts";
 import { live, makeLive, named } from "./support.ts";
@@ -9,7 +10,7 @@ const { test } = makeLive();
 test.provider.skipIf(!live)("project folder: create, file a project, rename, unfile, delete", (stack) =>
   Effect.gen(function* () {
     const client = yield* Multica.Client;
-    const listing = client.callAs(projectFolderListing)("projectfolder.List");
+    const listing = client.runAs(projectFolderListing)(Api.listProjectFolders, {});
     yield* stack.destroy();
     const title = named(stack.stage, "foldered");
     const declare = (name: string, filed: boolean) =>

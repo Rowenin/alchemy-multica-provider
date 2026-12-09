@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
@@ -9,7 +10,7 @@ type Assignment = AgentSkillKey & { enabled: boolean };
 
 export function agentSkillLifecycle(client: MulticaClient) {
   const lookup = (key: AgentSkillKey) =>
-    client.callAs(assignments)("ListAgentSkills", { params: { id: key.agentId } }).pipe(
+    client.runAs(assignments)(Multica.listAgentSkills, { agentId: key.agentId }).pipe(
       Effect.map((rows) => {
         const skill = rows.find((row) => row.id === key.skillId);
         return skill && { ...key, enabled: skill.enabled ?? true };
@@ -17,7 +18,7 @@ export function agentSkillLifecycle(client: MulticaClient) {
       Effect.catchIf((error) => error.status === 404, () => Effect.undefined),
     );
   const detach = (key: AgentSkillKey) =>
-    client.call("RemoveAgentSkill", { params: { id: key.agentId, skillId: key.skillId } }).pipe(
+    client.run(Multica.removeAgentSkill, { agentId: key.agentId, skillId: key.skillId }).pipe(
       Effect.asVoid, Effect.catchIf((error) => error.status === 404, () => Effect.undefined),
     );
 
@@ -31,18 +32,15 @@ export function agentSkillLifecycle(client: MulticaClient) {
     }),
     reconcile: Effect.fn(function* ({ news, output }: { news: AgentSkillProps; output?: Assignment }) {
       const key = agentSkillKey(news);
-      const params = { id: key.agentId, skillId: key.skillId };
       const enabled = news.enabled ?? true;
       let current = yield* lookup(key);
       if (!current) {
-        const rows = yield* client.callAs(assignments)("AddAgentSkills", {
-          params: { id: key.agentId }, json: { skill_ids: [key.skillId] },
-        });
+        const rows = yield* client.runAs(assignments)(Multica.addAgentSkills, { agentId: key.agentId, skill_ids: [key.skillId] });
         const added = rows.find((row) => row.id === key.skillId);
         if (added) current = { ...key, enabled: added.enabled ?? true };
       }
       if (!current || current.enabled !== enabled) {
-        yield* client.call("SetAgentSkillEnabled", { params, json: { enabled } });
+        yield* client.run(Multica.setAgentSkillEnabled, { agentId: key.agentId, skillId: key.skillId, enabled });
       }
       if (output && (key.agentId !== output.agentId || key.skillId !== output.skillId)) yield* detach(output);
       return { ...key, enabled };

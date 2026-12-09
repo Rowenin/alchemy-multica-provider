@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { quickActionRecord } from "../../src/Api.ts";
 import { live, makeLive, named, runtimeId } from "./support.ts";
@@ -12,7 +13,7 @@ test.provider.skipIf(!live || !runtimeId)("quick action: create for an agent, ed
   Effect.gen(function* () {
     const client = yield* Multica.Client;
     const find = (id: string) =>
-      client.callAs(listing)("ListQuickActions", { query: { include_archived: "true" } }).pipe(
+      client.runAs(listing)(Api.listQuickActions, { include_archived: "true" }).pipe(
         Effect.map(({ quick_actions }) => quick_actions.find((row) => row.id === id)));
     yield* stack.destroy();
     const Reviewer = Multica.Agent("Reviewer", { name: named(stack.stage, "qa-agent"), runtimeId: runtimeId! });

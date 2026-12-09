@@ -1,3 +1,4 @@
+import * as Multica from "@distilled.cloud/multica";
 import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
@@ -28,7 +29,7 @@ function changes(news: SystemWakeupProps, current: SystemWakeupAttributes) {
 }
 
 export function systemWakeupLifecycle(client: MulticaClient) {
-  const list = () => client.callAs(rules)("ListWorkspaceSystemWakeups");
+  const list = () => client.runAs(rules)(Multica.listWorkspaceSystemWakeups, {});
   const lookup = ({ rule }: { rule: string }) => list().pipe(Effect.map((rows) => rows.find((row) => row.rule === rule)));
   return {
     list: () => list().pipe(Effect.map((rows) => [...rows])),
@@ -44,7 +45,7 @@ export function systemWakeupLifecycle(client: MulticaClient) {
       if (!current) return yield* new MulticaError({ message: `Workspace system wakeup '${news.rule}' is unavailable.` });
       const json = changes(news, current);
       if (!Object.keys(json).length) return current;
-      const updated = yield* client.callAs(rules)("UpdateWorkspaceSystemWakeup", { params: { rule: news.rule }, json });
+      const updated = yield* client.runAs(rules)(Multica.updateWorkspaceSystemWakeup, { rule: news.rule, ...json });
       const row = updated.find((rule) => rule.rule === news.rule);
       if (!row) return yield* new MulticaError({ message: `Updated workspace rule '${news.rule}' missing from response.` });
       return row;

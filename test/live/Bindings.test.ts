@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
 import { Effect, Redacted, Schema as S } from "effect";
+import * as Api from "@distilled.cloud/multica";
 import * as Multica from "../../src/index.ts";
 import { live, makeLive, named, runtimeId } from "./support.ts";
 
@@ -49,9 +50,7 @@ test.provider.skipIf(!live)("run quick action: a plain action comments on an iss
       });
       return { id: created.id, workspaceId: created.workspaceId };
     }));
-    const issue = yield* client.callAs(S.Struct({ id: S.String, identifier: S.String }))("CreateIssue", {
-      json: { title: named(stack.stage, "binding-issue") },
-    });
+    const issue = yield* client.runAs(S.Struct({ id: S.String, identifier: S.String }))(Api.createIssue, { title: named(stack.stage, "binding-issue") });
     const run = (issueId: string) => Multica.runQuickAction({
       token: Redacted.make(env.MULTICA_TEST_TOKEN!),
       serverUrl: env.MULTICA_TEST_SERVER_URL || undefined,
@@ -64,7 +63,7 @@ test.provider.skipIf(!live)("run quick action: a plain action comments on an iss
       expect(result).toMatchObject({ issueId: issue.id });
       expect(result.content).toContain(prompt);
       expect((yield* Effect.flip(run("00000000-0000-0000-0000-000000000000"))).status).toBe(404);
-    }).pipe(Effect.ensuring(client.call("DeleteIssue", { params: { id: issue.id } }).pipe(Effect.ignore)));
+    }).pipe(Effect.ensuring(client.run(Api.deleteIssue, { id: issue.id }).pipe(Effect.ignore)));
     yield* stack.destroy();
   }),
   { timeout: 120_000 },

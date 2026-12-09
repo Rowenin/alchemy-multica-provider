@@ -184,7 +184,7 @@ test("a custom status keeps its ID across renames and archives on destroy", asyn
   } }));
   const props = { name: "Needs input", category: "started" as const, icon: "half" as const };
   const created = await Effect.runPromise(service.reconcile({ instanceId: "i", news: props }));
-  expect(calls.at(-1)).toBe('POST /api/issue-statuses {"name":"Needs input","description":"","color":"#3b82f6","icon":"half","category":"started"}');
+  expect(calls.at(-1)).toBe('POST /api/issue-statuses {"name":"Needs input","description":"","category":"started","color":"#3b82f6","icon":"half"}');
   const renamed = await Effect.runPromise(service.reconcile({ instanceId: "i", news: { ...props, name: "Needs maintainer" }, output: created }));
   expect(renamed).toMatchObject({ id: "s1", key: "needs_input", name: "Needs maintainer" });
   expect(calls.at(-1)).toBe('PATCH /api/issue-statuses/s1 {"name":"Needs maintainer","description":"","color":"#3b82f6","icon":"half"}');
