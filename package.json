@@ -46,7 +46,8 @@
     "test": "bun test",
     "test:live": "bun --env-file=.env.live test test/live --timeout 180000",
     "build": "rm -rf lib && tsc -p tsconfig.build.json",
-    "prepublishOnly": "bun run typecheck && bun test && bun run build"
+    "prepublishOnly": "bun run typecheck && bun test && bun run build",
+    "prepare": "husky"
   },
   "dependencies": {
     "yaml": "^2.9.1"
@@ -57,10 +58,13 @@
   },
   "devDependencies": {
     "@alchemy.run/test": "2.0.0-beta.88",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@effect/platform-bun": "4.2.1",
     "@types/bun": "1.4.3",
     "alchemy": "2.0.0-beta.88",
     "effect": "4.2.1",
+    "husky": "^9.1.7",
     "typescript": "6.0.3"
   },
   "alchemy": {
