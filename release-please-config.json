@@ -1,0 +1,29 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "d2f828520d445e2e5fe5d3c00c96ee5e36621959",
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "package-name": "alchemy-multica-provider",
+      "include-component-in-tag": false,
+      "changelog-path": "CHANGELOG.md",
+      "versioning": "prerelease",
+      "prerelease": true,
+      "prerelease-type": "beta",
+      "bump-minor-pre-major": true,
+      "bump-patch-for-minor-pre-major": true,
+      "changelog-sections": [
+        { "type": "feat", "section": "Features" },
+        { "type": "fix", "section": "Bug fixes" },
+        { "type": "perf", "section": "Performance" },
+        { "type": "revert", "section": "Reverts" },
+        { "type": "docs", "section": "Documentation" },
+        { "type": "refactor", "section": "Maintenance" },
+        { "type": "build", "section": "Maintenance" },
+        { "type": "ci", "section": "Maintenance" },
+        { "type": "chore", "section": "Maintenance" },
+        { "type": "test", "section": "Tests", "hidden": true }
+      ]
+    }
+  }
+}
