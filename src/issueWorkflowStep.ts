@@ -12,17 +12,20 @@ const resolved = <T>(value: Output<T> | T): T => value as unknown as T;
 type IssueStatusRef = { readonly Type: "Multica.IssueStatus"; readonly key: Output<string> };
 
 /**
- * A workspace status a workflow step or route points to: a built-in status by
- * key, or a custom `IssueStatus` resource. Build one with `IssueStatusSpec`.
+ * A workspace status a workflow step or route points to, by key or by
+ * `IssueStatus` resource. Build one with `IssueStatusSpec`.
  */
 export type IssueStatusSpec =
   | { readonly kind: "builtIn"; readonly key: BuiltInStatusKey }
+  | { readonly kind: "existing"; readonly key: string }
   | { readonly kind: "managed"; readonly status: IssueStatusRef };
 
 /** Builds the `IssueStatusSpec` values workflow steps and `onRemove` take. */
 export const IssueStatusSpec = {
   /** A status every workspace has, by key. */
   builtIn: (key: BuiltInStatusKey): IssueStatusSpec => ({ kind: "builtIn", key }),
+  /** A status by key, including a status created by a step in the same workflow write. */
+  existing: (key: string): IssueStatusSpec => ({ kind: "existing", key }),
   /** A custom status: an `IssueStatus` resource or its unyielded declaration. */
   managed: (status: IssueStatusRef | Effect.Effect<IssueStatusRef, never, any>): IssueStatusSpec =>
     ({ kind: "managed", status: status as IssueStatusRef }),
@@ -30,7 +33,7 @@ export const IssueStatusSpec = {
 
 /** The status key a resolved spec names. */
 export const statusKey = (spec: IssueStatusSpec): string =>
-  spec.kind === "builtIn" ? spec.key : resolved(spec.status.key);
+  spec.kind === "managed" ? resolved(spec.status.key) : spec.key;
 
 type RelativeAssignee = { readonly type: "project_lead" | "creator" };
 
@@ -50,9 +53,14 @@ type Ref<Name extends string> = { readonly Type: `Multica.${Name}`; readonly id:
 /** Who picks up issues that enter a step. */
 export type WorkflowStepAssignee = Ref<"Agent"> | Ref<"Squad"> | MemberRef | RelativeAssignee;
 
-export interface IssueWorkflowStepProps {
-  /** The column's status. Each status appears in one step of a workflow. */
-  status: IssueStatusSpec;
+export type IssueWorkflowStepProps = (
+  | { /** The column's existing status. */ status: IssueStatusSpec; newStatus?: never }
+  | {
+    status?: never;
+    /** Create the column's status in the workflow write. Multica derives its key and reuses active names. */
+    newStatus: Api.WorkflowStatus;
+  }
+) & {
   /** Who picks up an issue that enters the column. Omit it for no automatic handoff. */
   assignTo?: WorkflowStepAssignee;
   /**
@@ -65,11 +73,10 @@ export interface IssueWorkflowStepProps {
   next?: IssueStatusSpec;
   /** Where the assignee sends the issue back when it rejects it. Omit it to leave the action unconfigured. */
   back?: IssueStatusSpec;
-}
+};
 
-/** A step as Multica stores it, which is also the step resource's output. */
-export type IssueWorkflowStepAttributes = {
-  statusKey: string;
+/** The step resource's output, passed to the workflow write. */
+export type IssueWorkflowStepAttributes = Api.WorkflowStepStatus & {
   handler: { type: NonNullable<Api.WorkflowHandoff["handler"]>["type"]; id?: string };
   instructions: string;
   nextStatusKey?: string;
@@ -91,7 +98,7 @@ const handlerOf = (assignee: WorkflowStepAssignee | undefined): IssueWorkflowSte
 export function stepAttributes(props: IssueWorkflowStepProps): IssueWorkflowStepAttributes {
   const handler = handlerOf(props.assignTo);
   const step: IssueWorkflowStepAttributes = {
-    statusKey: statusKey(props.status),
+    ...(props.newStatus ? { newStatus: props.newStatus } : { statusKey: statusKey(props.status) }),
     handler,
     // Multica drops instructions from steps without a handler.
     instructions: handler.type === "none" ? "" : (props.instructions ?? "").trim(),

@@ -136,6 +136,8 @@ const usageCount = labels.find((label) => label.id === labelId)?.usageCount;
 
 Declare each column as an `IssueWorkflowStep` inside the workflow's `steps`. A step keeps its status, assignee, instructions, and `next` and `back` routes together, and gets the logical ID `<Workflow>/<Step>`, so editing one step updates it in place. Steps make no requests of their own: the workflow resolves them, checks that each status appears once and that every route points to one of its statuses, then publishes all of them in one update. Array order sets the column order, except that Multica always keeps backlog and todo first and blocked, done, and cancelled last.
 
+Use `newStatus: { name: "Release QA", category: "started" }` in place of `status` to create a status when the workflow is written. A named workflow's write leaves Default's columns alone. Multica derives the key from the name, such as `release_qa`, or reuses an active status with the same name. Use `IssueStatusSpec.existing("release_qa")` for routes to that key. Deleting the workflow leaves its statuses in the workspace catalog. A standalone `IssueStatus` adds a column to Default and manages the catalog status separately.
+
 Statuses are `IssueStatusSpec` values: `builtIn` for the statuses every workspace has, and `managed` for an `IssueStatus` resource. Declare a custom status once and reference it from any number of workflows. Renaming it keeps its ID, key, and issues.
 
 ```ts

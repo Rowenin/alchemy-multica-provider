@@ -41,7 +41,10 @@ const server = Bun.serve({
       workflows.splice(workflows.indexOf(row!), 1);
       return new Response(null, { status: 204 });
     }
-    const steps = (body!.steps as Row[] | undefined)?.map((step) => ({ handler: { type: "none" }, instructions: "", ...step }));
+    const steps = (body!.steps as Row[] | undefined)?.map(({ new_status, ...step }) => ({
+      handler: { type: "none" }, instructions: "", ...step,
+      ...(new_status ? { status_key: (new_status as { name: string }).name.toLowerCase().replaceAll(" ", "_") } : {}),
+    }));
     if (request.method === "POST") {
       const created = { id: "f" + ++ids, workspace_id: "w", is_default: false, owner_id: null, description: "", ...body, steps };
       workflows.push(created);
@@ -63,6 +66,47 @@ const status = {
   done: Multica.IssueStatusSpec.builtIn("done"),
 };
 const Step = Multica.IssueWorkflowStep;
+
+test.provider("workflow steps can create statuses and route between them in the workflow write", (scratch) =>
+  Effect.gen(function* () {
+    const stack = Effect.gen(function* () {
+      const workflow = yield* Multica.IssueWorkflow("Planning", {
+        name: "Planning",
+        steps: [
+          Step("Plan", {
+            newStatus: { name: "Initial planning", category: "started" },
+            next: Multica.IssueStatusSpec.existing("agent_review"),
+          }),
+          Step("Review", {
+            newStatus: { name: "Agent review", category: "started", icon: "half" },
+            back: Multica.IssueStatusSpec.existing("initial_planning"),
+            next: status.done,
+          }),
+        ],
+      });
+      return { id: workflow.id };
+    });
+    requests.length = 0;
+    const created = yield* scratch.deploy(stack);
+    expect(requests).toHaveLength(1);
+    const prefix = "POST /api/issue-workflows ";
+    expect(requests[0]).toStartWith(prefix);
+    expect(JSON.parse(requests[0]!.slice(prefix.length))).toEqual({ name: "Planning", steps: [
+      { new_status: { name: "Initial planning", category: "started" }, handler: { type: "none" }, instructions: "",
+        next_status_key: "agent_review" },
+      { new_status: { name: "Agent review", category: "started", icon: "half" }, handler: { type: "none" },
+        instructions: "", next_status_key: "done", back_status_key: "initial_planning" },
+    ] });
+
+    requests.length = 0;
+    yield* scratch.deploy(stack);
+    expect(requests).toEqual([]);
+    yield* scratch.destroy();
+    expect(requests).toEqual([`DELETE /api/issue-workflows/${created.id}`]);
+    requests.length = 0;
+  }),
+  { timeout: 60_000 },
+);
 
 const stack = (options: { statusName: string; triage: string; backlog: boolean }) => {
   const NeedsInput = Multica.IssueStatus("NeedsInput", { name: options.statusName, category: "started" });

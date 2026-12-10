@@ -218,7 +218,7 @@ type StackHandoff = Omit<Api.WorkflowHandoff, "handler"> & {
   handler?: Api.WorkflowHandoff["handler"] | AgentOrSquad;
 };
 /** An `IssueWorkflowStep` resource. Its output is the step as Multica stores it. */
-export type IssueWorkflowStepRef = { readonly Type: "Multica.IssueWorkflowStep"; readonly statusKey: Output<string> };
+export type IssueWorkflowStepRef = { readonly Type: "Multica.IssueWorkflowStep"; readonly statusKey: Output<string | undefined> };
 /** A step written inline, with status keys. */
 export type InlineWorkflowStep = Api.WorkflowStepStatus & StackHandoff;
 /** Moves issues off a status that an update removes from the workflow. */
