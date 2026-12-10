@@ -169,10 +169,17 @@ test("a custom status keeps its ID across renames and archives on destroy", asyn
   let rows: Record<string, unknown>[] = [];
   const service = issueStatusLifecycle(makeClient({ token: "test", workspaceId: "w", fetch: async (url, init) => {
     calls.push(init.method + " " + url.pathname + (init.body ? " " + String(init.body) : ""));
-    if (init.method === "GET") return Response.json({ statuses: rows });
+    if (init.method === "GET") {
+      const builtIns = ["backlog", "todo", "in_progress", "in_review", "blocked", "done", "cancelled"].map((key) => ({
+        id: key, workspace_id: "w", key, name: key, description: "", category: key,
+        color: "#6b7280", icon: "", is_system: true, position: 0, archived_at: null,
+      }));
+      return Response.json({ statuses: [...builtIns, ...rows] });
+    }
     if (init.method === "POST") {
       const body = JSON.parse(String(init.body));
-      rows = [{ id: "s1", workspace_id: "w", key: "needs_input", is_system: false, position: 1, archived_at: null, ...body }];
+      rows = [{ id: "s1", workspace_id: "w", key: "needs_input", is_system: false, position: 1, archived_at: null, ...body,
+        category: "in_progress" }];
       return Response.json(rows[0], { status: 201 });
     }
     if (init.method === "PATCH") {
@@ -184,9 +191,11 @@ test("a custom status keeps its ID across renames and archives on destroy", asyn
   } }));
   const props = { name: "Needs input", category: "started" as const, icon: "half" as const };
   const created = await Effect.runPromise(service.reconcile({ instanceId: "i", news: props }));
+  expect(created.category).toBe("started");
   expect(calls.at(-1)).toBe('POST /api/issue-statuses {"name":"Needs input","description":"","category":"started","color":"#3b82f6","icon":"half"}');
+  expect(await Effect.runPromise(service.read({ instanceId: "i", output: created }))).toMatchObject({ category: "started" });
   const renamed = await Effect.runPromise(service.reconcile({ instanceId: "i", news: { ...props, name: "Needs maintainer" }, output: created }));
-  expect(renamed).toMatchObject({ id: "s1", key: "needs_input", name: "Needs maintainer" });
+  expect(renamed).toMatchObject({ id: "s1", key: "needs_input", name: "Needs maintainer", category: "started" });
   expect(calls.at(-1)).toBe('PATCH /api/issue-statuses/s1 {"name":"Needs maintainer","description":"","color":"#3b82f6","icon":"half"}');
   expect(await Effect.runPromise(service.diff({ olds: props, news: { ...props, category: "unstarted" } }))).toEqual({ action: "replace" });
   expect(await Effect.runPromise(service.diff({ olds: props, news: { ...props, name: "Other" } }))).toBeUndefined();

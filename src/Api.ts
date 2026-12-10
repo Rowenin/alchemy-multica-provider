@@ -1,5 +1,5 @@
 import * as Multica from "@distilled.cloud/multica";
-import { Effect, Option, Schema as S, Stream } from "effect";
+import { Effect, Option, Schema as S, SchemaGetter, Stream } from "effect";
 import { MulticaError, revealed, type MulticaClient, type Operation } from "./Client.ts";
 import type { Prose } from "./prompt.ts";
 
@@ -344,9 +344,32 @@ export const projectMemberRecord = recordSchema({
   avatarUrl: optionalText, addedBy: optionalText, createdAt: S.String, workspaceRole: S.optional(S.String),
 });
 
+const statusCategories = {
+  backlog: "unstarted",
+  todo: "unstarted",
+  unstarted: "unstarted",
+  in_progress: "started",
+  in_review: "started",
+  blocked: "started",
+  started: "started",
+  done: "done",
+  completed: "done",
+  cancelled: "closed",
+  canceled: "closed",
+  closed: "closed",
+} as const;
+
+const issueStatusCategory = S.Literals([
+  "backlog", "todo", "unstarted", "in_progress", "in_review", "blocked", "started",
+  "done", "completed", "cancelled", "canceled", "closed",
+]).pipe(S.decodeTo(S.Literals(["unstarted", "started", "done", "closed"]), {
+  decode: SchemaGetter.transform((value) => statusCategories[value]),
+  encode: SchemaGetter.transform((category) => category),
+}));
+
 export const issueStatusRecord = recordSchema({
   ...identity, key: S.String, name: S.String, description: S.String,
-  category: S.Literals(["unstarted", "started", "done", "closed"]), color: S.String, icon: S.String,
+  category: issueStatusCategory, color: S.String, icon: S.String,
   isSystem: S.Boolean, position: S.Number, archivedAt: optionalText,
 });
 
