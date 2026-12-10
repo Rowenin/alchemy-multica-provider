@@ -3,7 +3,7 @@ import { isResolved } from "alchemy/Diff";
 import type { Input } from "alchemy/Input";
 import { Effect, Schema as S } from "effect";
 import { issueStatusRecord, type WorkflowStatus } from "./Api.ts";
-import { MulticaError, type MulticaClient } from "./Client.ts";
+import { MulticaError, revealed, type MulticaClient, type Operation } from "./Client.ts";
 import { lifecycle, sameText } from "./lifecycle.ts";
 
 type Record_ = typeof issueStatusRecord.Type;
@@ -51,8 +51,14 @@ const statusInput = (props: IssueStatusProps): Wire => ({
 });
 
 export function issueStatusLifecycle(client: MulticaClient) {
+  const decode = <A>(schema: S.Decoder<A>) => <I, O>(operation: Operation<I, O>, input: I) =>
+    client.run(operation, input).pipe(Effect.flatMap((data) =>
+      S.decodeUnknownEffect(schema)(revealed(data)).pipe(
+        Effect.mapError((error) => new MulticaError({ message: `Unexpected Multica issue status response: ${error.message}` })),
+      ),
+    ));
   const list = () =>
-    client.runAs(S.Struct({ statuses: S.Array(issueStatusRecord) }))(Multica.listIssueStatuses, { include_archived: "true" }).pipe(Effect.map((body) => body.statuses.filter((row) => !row.isSystem)));
+    decode(S.Struct({ statuses: S.Array(issueStatusRecord) }))(Multica.listIssueStatuses, { include_archived: "true" }).pipe(Effect.map((body) => body.statuses.filter((row) => !row.isSystem)));
   // Multica has no endpoint that reads one status.
   const get = (id: string) => list().pipe(Effect.flatMap((rows) => {
     const row = rows.find((entry) => entry.id === id);
@@ -60,10 +66,10 @@ export function issueStatusLifecycle(client: MulticaClient) {
   }));
   const service = lifecycle<Wire, Record_, { name: string }>({
     get,
-    create: (body) => client.runAs(issueStatusRecord)(Multica.createIssueStatus, body as Multica.CreateIssueStatusRequest),
+    create: (body) => decode(issueStatusRecord)(Multica.createIssueStatus, body as Multica.CreateIssueStatusRequest),
     // Key and category are fixed once created; a change to either replaces the status.
     update: (id, { key: _, category: __, ...body }) =>
-      client.runAs(issueStatusRecord)(Multica.updateIssueStatus, { id, ...body } as Multica.UpdateIssueStatusRequest),
+      decode(issueStatusRecord)(Multica.updateIssueStatus, { id, ...body } as Multica.UpdateIssueStatusRequest),
     // Multica archives a status only once no issue or workflow uses it.
     remove: (id) => client.run(Multica.archiveIssueStatus, { id }).pipe(Effect.asVoid),
   }, list, {

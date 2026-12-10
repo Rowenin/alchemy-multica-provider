@@ -1336,6 +1336,9 @@ export type IssueWorkflowStep = Resource<
  * and publishes them in one update. The order of `steps` sets the column
  * order, except that Multica keeps backlog and todo first and blocked, done,
  * and cancelled last.
+ * Use `newStatus` instead of `status` to create a status in the workflow write.
+ * Multica derives its key or reuses an active status with the same name.
+ * Creating a status in a named workflow's write leaves it off Default.
  *
  * ### Declaring steps
  * **Example:** Triage, build, and review with routes between them
